@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.87";
+var DESIGN360N_VERSION = "2.88";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:

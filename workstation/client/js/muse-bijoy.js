@@ -1,4 +1,4 @@
-/* Design360n Workstation — Muse AI chat + Bangla Bijoy converter (v17.7.31).
+/* Design360n Workstation — Muse AI chat + Bangla Bijoy converter (v17.7.32).
    Muse backend: free Design360n cloud AI (worker aiChat/aiGenerate, no key).
    Bijoy: BijoyConverter from js/bijoy.js (Unicode <-> ANSI/SutonnyMJ). */
 (function () {
@@ -131,6 +131,66 @@
       if (logFn) logFn(msg); else if (statusEl) statusEl.textContent = msg;
     });
   }
+  /* Expand geometry (v17.7.32): original keeps its full size, only the
+     added area is AI. rect = selection bounds in pt [x0,yTop,x1,yBot]
+     (Illustrator y-up). Returns pixel canvas geometry + expanded pt rect
+     the result must exactly cover when placed. */
+  function museExpandGeometry(sw, sh, target, rect) {
+    var cur = sw / sh, finalW, finalH;
+    if (target > cur) { finalH = sh; finalW = Math.round(sh * target); }
+    else { finalW = sw; finalH = Math.round(sw / target); }
+    var inScale = Math.min(1, 1280 / Math.max(finalW, finalH));
+    var tw = Math.max(64, Math.round(finalW * inScale / 8) * 8);
+    var th = Math.max(64, Math.round(finalH * inScale / 8) * 8);
+    /* keep exact target ratio after /8 rounding (no 256px floor distortion) */
+    if (target >= 1) th = Math.max(64, Math.round(tw / target / 8) * 8);
+    else tw = Math.max(64, Math.round(th * target / 8) * 8);
+    var k = Math.min(tw / finalW, th / finalH);
+    var dw = Math.round(sw * k), dh = Math.round(sh * k);
+    var pl = Math.round((tw - dw) / 2), pt = Math.round((th - dh) / 2);
+    var outW = Math.min(1920, Math.max(1024, finalW));
+    var outH = Math.round(outW / target / 8) * 8;
+    if (outH > 1920) { outH = 1920; outW = Math.round(outH * target / 8) * 8; }
+    var place = null;
+    if (rect && rect.length === 4 && rect[2] > rect[0] && rect[1] > rect[3]) {
+      var rw = rect[2] - rect[0], rh = rect[1] - rect[3], pw, ph;
+      if (target > rw / rh) { ph = rh; pw = rh * target; }
+      else { pw = rw; ph = rw / target; }
+      place = { left: (rect[0] + rect[2]) / 2 - pw / 2,
+                top: (rect[1] + rect[3]) / 2 + ph / 2, width: pw, height: ph };
+    }
+    return { finalW: finalW, finalH: finalH, tw: tw, th: th, dw: dw, dh: dh,
+             pl: pl, pt: pt, outW: outW, outH: outH, place: place };
+  }
+  /* Trim a uniform near-white/transparent frame baked into the export
+     (white artboard around a small photo) so it is not treated as the
+     original. Only trims when a real frame exists on >=3 sides. */
+  function trimWhiteFrame(img) {
+    try {
+      var w = img.naturalWidth, h = img.naturalHeight;
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      var cx = c.getContext("2d"); cx.drawImage(img, 0, 0);
+      var d = cx.getImageData(0, 0, w, h).data;
+      function blank(x, y) {
+        var i = (y * w + x) * 4;
+        return d[i + 3] < 12 || (d[i] >= 248 && d[i + 1] >= 248 && d[i + 2] >= 248);
+      }
+      function rowBlank(y) { for (var x = 0; x < w; x += 4) if (!blank(x, y)) return false; return true; }
+      function colBlank(x) { for (var y = 0; y < h; y += 4) if (!blank(x, y)) return false; return true; }
+      var top = 0, bot = h - 1, left = 0, right = w - 1;
+      while (top < h * 0.45 && rowBlank(top)) top++;
+      while (bot > h * 0.55 && rowBlank(bot)) bot--;
+      while (left < w * 0.45 && colBlank(left)) left++;
+      while (right > w * 0.55 && colBlank(right)) right--;
+      var sides = (top > 4) + (bot < h - 5) + (left > 4) + (right < w - 5);
+      if (sides < 3 || right - left < w * 0.3 || bot - top < h * 0.3) return null;
+      var oc = document.createElement("canvas");
+      oc.width = right - left + 1; oc.height = bot - top + 1;
+      oc.getContext("2d").drawImage(c, left, top, oc.width, oc.height, 0, 0, oc.width, oc.height);
+      return { canvas: oc, left: left, top: top, width: oc.width, height: oc.height,
+               srcW: w, srcH: h };
+    } catch (e) { return null; }
+  }
   /* product photo -> refImage (<=512px jpeg, flux reference limit) */
   var productRefB64 = "", productName = "";
   function readProductFile(file, statusEl, previewEl, done) {
@@ -198,6 +258,13 @@
       var parts = s.substring(5).split("|");
       var inPath = parts[0].trim();
       var expMode = (parts[3] || "").trim(), expTypes = (parts[4] || "").trim();
+      var selRect = null;
+      if (parts.length >= 9) {
+        selRect = [parseFloat(parts[5]), parseFloat(parts[6]),
+                   parseFloat(parts[7]), parseFloat(parts[8])];
+        if (!isFinite(selRect[0]) || !isFinite(selRect[1]) ||
+            !isFinite(selRect[2]) || !isFinite(selRect[3])) selRect = null;
+      }
       logStep(expMode === "selection"
         ? "✓ Selection export hoyeche" + (expTypes ? " (" + expTypes + ")" : "") + " — " + (parts[1] || "?") + "×" + (parts[2] || "?") + "px"
         : "⚠ Selection chilo na — pura active artboard export hoyeche (" + (parts[1] || "?") + "×" + (parts[2] || "?") + "px). Shudhu image chaile select kore abar korun.");
@@ -206,28 +273,37 @@
       var img = new Image();
       img.onload = function () {
         try {
-          var sw = img.naturalWidth, sh = img.naturalHeight;
+          var srcImg = img;
+          var trimmed = trimWhiteFrame(img);
+          if (trimmed) {
+            srcImg = trimmed.canvas;
+            logStep("✓ Export-er sada frame trim korechi (" + trimmed.srcW + "×" + trimmed.srcH +
+                    " → " + trimmed.width + "×" + trimmed.height + ") — asol photo full size-e thakbe.");
+            /* shrink selection rect to the trimmed photo area (pt space) */
+            if (selRect) {
+              var rw0 = selRect[2] - selRect[0], rh0 = selRect[1] - selRect[3];
+              selRect = [selRect[0] + rw0 * trimmed.left / trimmed.srcW,
+                         selRect[1] - rh0 * trimmed.top / trimmed.srcH,
+                         selRect[0] + rw0 * (trimmed.left + trimmed.width) / trimmed.srcW,
+                         selRect[1] - rh0 * (trimmed.top + trimmed.height) / trimmed.srcH];
+            }
+          }
+          var sw = srcImg.naturalWidth || srcImg.width, sh = srcImg.naturalHeight || srcImg.height;
           var cur = sw / sh;
           if (Math.abs(cur - target) < 0.01) { fail("Image already " + ratio + " ratio-te ache — onno ratio select korun."); return; }
-          var finalW, finalH;
-          if (target > cur) { finalH = sh; finalW = Math.round(sh * target); }
-          else { finalW = sw; finalH = Math.round(sw / target); }
-          var inScale = Math.min(1, 1280 / Math.max(finalW, finalH));
-          var tw = Math.max(256, Math.round(finalW * inScale / 8) * 8);
-          var th = Math.max(256, Math.round(finalH * inScale / 8) * 8);
-          var kx = tw / finalW, ky = th / finalH;
-          var dw = Math.round(sw * kx), dh = Math.round(sh * ky);
-          var pl = Math.round((tw - dw) / 2), pt = Math.round((th - dh) / 2);
+          var geo = museExpandGeometry(sw, sh, target, selRect);
+          var finalW = geo.finalW, finalH = geo.finalH, tw = geo.tw, th = geo.th;
+          var dw = geo.dw, dh = geo.dh, pl = geo.pl, pt = geo.pt;
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
           /* bg: stretched copy fills corners; mirrored edges fill pads;
              original centred at (pl,pt) — mask black area must match it */
-          ctx.drawImage(img, 0, 0, tw, th);
-          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.drawImage(img, pl, pt, dw, dh);
+          ctx.drawImage(srcImg, 0, 0, tw, th);
+          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
+          ctx.drawImage(srcImg, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
@@ -237,8 +313,7 @@
           var rc = document.createElement("canvas");
           rc.width = Math.round(tw * refScale); rc.height = Math.round(th * refScale);
           rc.getContext("2d").drawImage(c, 0, 0, rc.width, rc.height);
-          var outW = Math.min(1920, Math.max(1024, finalW)), outH = Math.round(outW / target / 8) * 8;
-          if (outH > 1920) { outH = 1920; outW = Math.round(outH * target / 8) * 8; }
+          var outW = geo.outW, outH = geo.outH;
           logStep("2/4 Canvas ready (" + tw + "×" + th + ") — 3/4 Muse expand korche (" + ratio + ")… 15-45 sec lagte pare");
           musePost({ action: "aiExpand",
             image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
@@ -255,15 +330,29 @@
             var ai = new Image();
             ai.onload = function () {
               try {
+                /* composite at EXACT target ratio: AI cover-cropped to fill
+                   (model may return another ratio — never stretch, no
+                   white frame), original back on top at full relative size */
                 var comp = document.createElement("canvas");
-                comp.width = ai.naturalWidth; comp.height = ai.naturalHeight;
+                comp.width = outW; comp.height = outH;
                 var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
-                cx.drawImage(ai, 0, 0);
-                /* original back on top, unchanged, centred */
-                var sx = comp.width / tw, sy = comp.height / th;
-                cx.drawImage(img, pl * sx, pt * sy, dw * sx, dh * sy);
-                placeMuseImage(comp.toDataURL("image/png").split(",")[1],
-                  "Muse AI Expand " + ratio, st, logStep);
+                var cov = Math.max(outW / ai.naturalWidth, outH / ai.naturalHeight);
+                var aw = ai.naturalWidth * cov, ah = ai.naturalHeight * cov;
+                cx.drawImage(ai, (outW - aw) / 2, (outH - ah) / 2, aw, ah);
+                var s = outW / tw;
+                cx.drawImage(srcImg, pl * s, pt * s, dw * s, dh * s);
+                var b64 = comp.toDataURL("image/png").split(",")[1];
+                if (geo.place && cs) {
+                  var out = writeTempImage(b64, "design360n_muse_expand.png");
+                  if (!out) { logStep("Error: CEP Node fs unavailable."); return; }
+                  logStep("Result selection-er jaygay exact " + ratio + " frame-e bosacchi…");
+                  cs.evalScript("dmPlaceMuseExpand('" + escJSX(out) + "','Muse AI Expand " + ratio + "'," +
+                    geo.place.left.toFixed(2) + "," + geo.place.top.toFixed(2) + "," +
+                    geo.place.width.toFixed(2) + "," + geo.place.height.toFixed(2) + ")",
+                    function (res) { logStep(String(res || "Expand bosano hoyeche ✓")); });
+                } else {
+                  placeMuseImage(b64, "Muse AI Expand " + ratio, st, logStep);
+                }
               } catch (eC) { if (st) st.textContent = "Error: Result sajate problem — " + eC.message; }
             };
             ai.onerror = function () { logStep("⚠ AI result load hoyni — abar try korun."); };

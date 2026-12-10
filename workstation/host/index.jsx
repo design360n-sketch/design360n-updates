@@ -5230,6 +5230,10 @@ function dmPlaceMuseImage(filePath, name) {
         if (!f.exists) return "Error: Image file not found.";
         var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
         var abW = Math.abs(ab[2] - ab[0]), abH = Math.abs(ab[3] - ab[1]);
+        var topLayer = doc.layers.add();
+        topLayer.name = name || "Muse AI Image";
+        try { topLayer.move(doc, ElementPlacement.PLACEATBEGINNING); } catch (eMv) {}
+        doc.activeLayer = topLayer;
         var placed = doc.placedItems.add();
         placed.file = f;
         placed.name = name || "Muse AI Image";
@@ -5242,6 +5246,37 @@ function dmPlaceMuseImage(filePath, name) {
         return "OK: Muse image artboard-e bosano hoyeche ✓";
     } catch (err) {
         return "Error: Image bosano jayni — " + err.message;
+    }
+}
+/* Muse Expand placement (v17.7.32): result covers the selection bounds
+   expanded to the target ratio EXACTLY, on a new top layer — never 92%
+   of the artboard, never behind the white artboard rect/original photo
+   (that was the huge white frame with tiny centre photo). left/top are
+   Illustrator pt (y-up: top = larger y). */
+function dmPlaceMuseExpand(filePath, name, left, top, width, height) {
+    try {
+        if (!app.documents.length) return "Error: No open document. Age ekta document khulun.";
+        var doc = app.activeDocument;
+        var f = new File(String(filePath));
+        if (!f.exists) return "Error: Image file not found.";
+        left = parseFloat(left); top = parseFloat(top);
+        width = parseFloat(width); height = parseFloat(height);
+        if (!(width > 2) || !(height > 2)) return "Error: Expand frame size thik nai.";
+        var layer = doc.layers.add();
+        layer.name = name || "Muse AI Expand";
+        try { layer.move(doc, ElementPlacement.PLACEATBEGINNING); } catch (eMv) {}
+        doc.activeLayer = layer;
+        var placed = doc.placedItems.add();
+        placed.file = f;
+        placed.name = name || "Muse AI Expand";
+        var sx = width / placed.width * 100, sy = height / placed.height * 100;
+        placed.resize(sx, sy);
+        placed.position = [left, top];
+        doc.selection = null;
+        placed.selected = true;
+        return "OK: Expand result exact frame-e bosano hoyeche \u2713 (sada frame nai, original full size-e ache)";
+    } catch (err) {
+        return "Error: Expand bosano jayni — " + err.message;
     }
 }
 /* Muse Expand source export (v17.7.31 — selection fix).
@@ -5373,7 +5408,8 @@ function dmExportMuseSource() {
                    " — image unlock kore, onno document-e try korun.";
         }
         return "PATH:" + tmpFile.fsName + "|" + Math.round(w * scalePct / 100) +
-               "|" + Math.round(h * scalePct / 100) + "|" + mode + "|" + types;
+               "|" + Math.round(h * scalePct / 100) + "|" + mode + "|" + types +
+               "|" + rect[0] + "|" + rect[1] + "|" + rect[2] + "|" + rect[3];
     } catch (err) {
         if (tmpDoc) { try { tmpDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (eC2) {} }
         if (doc && tmpAbIndex >= 0) { try { doc.artboards.remove(tmpAbIndex); } catch (eR2) {} }

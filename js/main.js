@@ -1,6 +1,6 @@
-/* Design360n v2.87 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.88 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.87";
+  var PANEL_VERSION = "2.88";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1122,13 +1122,17 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                /* composite at AI output size: sharpen, then punch feathered
+                /* composite at EXACT requested ratio (v2.88): AI cover-cropped
+                   to fill outW x outH (model may return another ratio — never
+                   stretch/misplace the hole), sharpen, then punch feathered
                    hole where original is — original layers stay full-res below */
                 var comp = document.createElement("canvas");
-                comp.width = ai.naturalWidth; comp.height = ai.naturalHeight;
+                comp.width = outW; comp.height = outH;
                 var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+                var cov = Math.max(outW / ai.naturalWidth, outH / ai.naturalHeight);
+                var aw = ai.naturalWidth * cov, ah = ai.naturalHeight * cov;
                 try { cx.filter = "contrast(1.06) saturate(1.05)"; } catch (eF) {}
-                cx.drawImage(ai, 0, 0);
+                cx.drawImage(ai, (outW - aw) / 2, (outH - ah) / 2, aw, ah);
                 try { cx.filter = "none"; } catch (eF2) {}
                 sharpenCanvas(comp, 0.55);
                 var sx = comp.width / tw, sy = comp.height / th;
