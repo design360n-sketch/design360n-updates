@@ -1371,13 +1371,30 @@
       <section id="tab-muse" class="tab-pane">
         <button type="button" class="back-btn" data-home="1">← Home</button>
         <div class="card">
-          <div class="card-title"><span>Muse AI — chat + writer + image (free, no API key)</span></div>
+          <div class="card-title"><span>Muse AI — chat + writer + image/expand/upscale (Muse diye)</span></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
             <button type="button" class="btn btn-sm muse-q" data-muse-type="caption">✍️ Write caption</button>
             <button type="button" class="btn btn-sm muse-q" data-muse-type="expand">⤢ Expand prompt</button>
             <button type="button" class="btn btn-sm muse-q" data-muse-type="poster">🖼 Poster text</button>
             <button type="button" class="btn btn-sm muse-q" data-muse-type="bio">👤 Bio</button>
           </div>
+
+        <div class="card muse-premium">
+          <div class="card-title"><span>⚙ Muse Engine — sob AI kaj ekhan theke</span></div>
+          <div class="field"><label>Engine select korun</label>
+          <select id="wsMuseEngine" style="width:100%">
+            <option value="bridge" selected>🆓 Muse Free Bridge (owner — Muse nije kore, ektu somoy lage)</option>
+            <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image, payment method lagbe)</option>
+            <option value="free">⚡ Free AI (instant, quality kom hote pare)</option>
+          </select></div>
+          <div class="field"><label>Muse API Key (panel-e save thake)</label>
+          <input id="wsMuseApiKey" type="password" placeholder="Paste Muse / Meta Model API key" style="width:100%"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button id="wsGetMuseKey" type="button" class="btn">🔑 Get Muse Key</button>
+            <label style="font-size:12px"><input type="checkbox" id="wsMuseVariations" checked> 2 Variations (2 layer)</label>
+          </div>
+          <p style="font-size:11.5px;margin:6px 0 0"><b>Honest note:</b> Muse API free na ($0.01/image, payment method na thakle error + Free AI fallback). Free Bridge shudhu owner-er, 1-5 min lagte pare. Expand prompt khali = seamless extend (Adobe rule); prompt dile ki ADD hobe likhun.</p>
+        </div>
           <div id="wsMuseMsgs" style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
             <div class="muse-msg ai" style="align-self:flex-start;background:#12233a;color:#e8f6f0;padding:8px 10px;border-radius:10px;font-size:12.5px;max-width:92%;">Assalamu alaikum! Ami Muse AI. Caption, poster text, bio ba design help chaile likhun — Bangla, Banglish ba English-e.</div>
           </div>
@@ -1415,13 +1432,20 @@
         </div>
         <div class="card muse-premium">
           <div class="card-title"><span>⤢ Muse Expand — selected image expand</span></div>
-          <div class="field"><textarea id="wsMuseExpPrompt" rows="2" placeholder="Optional: ki diye expand hobe — jemon: more sky and green field"></textarea></div>
+          <div class="field"><textarea id="wsMuseExpPrompt" rows="2" placeholder="Khali rakhle seamless extend. Prompt dile ki ADD hobe likhun — jemon: more sky"></textarea></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <select id="wsMuseExpRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
             <button id="wsMuseExpRun" type="button" class="btn btn-primary">Expand Image</button>
           </div>
           <div id="wsMuseExpStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
           <p style="font-size:11px;opacity:.75;margin-top:6px;">Image select kore Expand chaple selected image ratio-te expand hobe; select na thakle active artboard expand hobe. Result notun image hisebe artboard-e bosbe, original thakbe.</p>
+        </div>
+
+        <div class="card muse-premium">
+          <div class="card-title"><span>🔍 Muse Upscale — selected image enhance</span></div>
+          <button id="wsMuseUpscaleRun" type="button" class="btn btn-primary">Muse diye Upscale / Enhance</button>
+          <div id="wsMuseUpscaleStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
+          <p style="font-size:11px;opacity:.75;margin-top:6px;">Selected image (na thakle artboard) detail restore kore notun image hisebe bosbe. Content/product/text exact thakbe.</p>
         </div>
         <div class="card muse-premium" id="wsBijoyCard">
           <div class="card-title"><span>Bangla Bijoy Converter — Unicode ⇄ ANSI (SutonnyMJ)</span></div>

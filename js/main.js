@@ -1,6 +1,6 @@
-/* Design360n v2.95 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.96 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.95";
+  var PANEL_VERSION = "2.96";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -904,6 +904,133 @@
       .then(function (d) { cb(d); })
       .catch(function (err) { cb({ ok: false, error: "Network error — internet check kore abar try korun. (" + err.message + ")" }); });
   }
+
+  /* ---- Muse engine routing (v2.96): Muse key (paid API) /
+     Muse Free Bridge (owner job queue) / Free AI (flux) ---- */
+  function museEngine() {
+    var el = $("museEngine");
+    var v = el ? el.value : "";
+    if (!v) { try { v = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) { v = "bridge"; } }
+    return v;
+  }
+  function museApiKey() {
+    var el = $("museApiKey");
+    var v = el ? (el.value || "").trim() : "";
+    if (!v) { try { v = (localStorage.getItem("design360n_muse_key") || "").trim(); } catch (e) {} }
+    return v;
+  }
+  function engineNote(d) {
+    if (!d) return "";
+    if (d.engine === "muse") return "Muse diye hoyeche ✓";
+    if (d.engine === "muse-bridge") return "Muse (Free Bridge) diye hoyeche ✓";
+    return "Free AI diye hoyeche" + (d.warning ? " — " + d.warning : "");
+  }
+  function museLicense() {
+    try { var rec = JSON.parse(localStorage.getItem(LIC_STORE_KEY) || "null");
+      return rec && rec.key ? rec.key : ""; } catch (e) { return ""; }
+  }
+  /* Direct Muse Image API (same BYOK pattern as Gemini was):
+     POST api.meta.ai/v1/images/edits|generations, muse-image-1.0.
+     $0.01/image, payment method required — billing error falls back. */
+  function museDirectImage(opts, cb) {
+    var key = museApiKey();
+    if (!key) { cb({ ok: false, code: "no_key", error: "Muse API key nai — Muse section-e key bosan, ba Free Bridge/Free AI select korun." }); return; }
+    var body = { model: "muse-image-1.0", prompt: opts.instruction || opts.prompt,
+      size: (opts.width || 1024) + "x" + (opts.height || 1024),
+      n: opts.variations || 1, response_format: "b64_json", output_format: "png",
+      reasoning_strength: "high",
+      tool_enablement: { enable_image_search: false, enable_web_search: false, enable_shell: false } };
+    var url = "https://api.meta.ai/v1/images/generations";
+    if (opts.image) { url = "https://api.meta.ai/v1/images/edits";
+      body.images = [{ image_url: "data:image/jpeg;base64," + opts.image }]; }
+    fetch(url, { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+      body: JSON.stringify(body) })
+    .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
+    .then(function (out) {
+      var imgs = ((out.d && out.d.data) || []).map(function (x) { return x.b64_json; }).filter(Boolean);
+      if (imgs.length) { cb({ ok: true, images: imgs, image: imgs[0], engine: "muse", model: "muse-image-1.0" }); return; }
+      var msg = String((out.d && out.d.error && (out.d.error.code || out.d.error.message)) || ("HTTP " + out.status));
+      var billing = out.status === 402 || /billing|payment|credit/i.test(msg);
+      cb({ ok: false, code: billing ? "muse_billing" : "muse_error",
+        error: billing ? "Muse API billing/payment method bondho ache (dev.meta.ai billing-e payment method lagbe, $0.01/image)." : ("Muse API error: " + msg) });
+    })
+    .catch(function (err) { cb({ ok: false, code: "network", error: "Muse API network error: " + err.message }); });
+  }
+  function museBridgeImage(opts, cb) {
+    musePost({ action: "museJobCreate", key: museLicense(), device: DEVICE_ID,
+      product: "photoshop", kind: opts.kind, prompt: opts.prompt || "",
+      instruction: opts.instruction || opts.prompt || "", image: opts.image || "",
+      mask: opts.mask || "", width: opts.width, height: opts.height,
+      ratio: opts.ratio || "", variations: opts.variations || 1 }, function (d) {
+      if (!d || !d.ok || !d.jobId) { cb({ ok: false, code: (d && d.code) || "bridge_error",
+        error: (d && d.error) || "Muse Bridge job pathano jayni." }); return; }
+      setStatus("Muse-er kache pathano hoyeche (Free Bridge) — Muse kaj korche, wait korun…");
+      var tries = 0;
+      (function poll() {
+        if (++tries > 144) { cb({ ok: false, code: "bridge_timeout",
+          error: "Muse Bridge-e somoy beshi lagche — job queue-te ache, kichukkhon pore abar try korun ba Free AI use korun." }); return; }
+        setTimeout(function () {
+          musePost({ action: "museJobStatus", jobId: d.jobId }, function (st) {
+            if (st && st.ok && st.status === "done" && st.images && st.images.length) {
+              cb({ ok: true, images: st.images, image: st.images[0], engine: "muse-bridge" }); return;
+            }
+            if (st && st.ok && st.status === "failed") {
+              cb({ ok: false, code: "bridge_failed", error: "Muse Bridge job fail: " + (st.error || "") }); return;
+            }
+            if (tries % 6 === 0) setStatus("Muse kaj korche (Free Bridge)… " + Math.round(tries * 5 / 60 * 10) / 10 + " min hoyeche, wait korun…");
+            poll();
+          });
+        }, 5000);
+      })();
+    });
+  }
+  function museWorkerImage(opts, cb) {
+    var action = opts.kind === "expand" ? "aiExpand"
+      : opts.kind === "upscale" ? "aiUpscale" : "aiImage";
+    var payload = { action: action, source: "panel" };
+    if (action === "aiExpand") {
+      payload.image = opts.image; payload.refImage = opts.image; payload.mask = opts.mask;
+      payload.prompt = opts.prompt; payload.width = opts.width; payload.height = opts.height;
+      payload.outWidth = opts.width; payload.outHeight = opts.height;
+    } else if (action === "aiUpscale") {
+      payload.image = opts.image; payload.width = opts.width; payload.height = opts.height;
+    } else {
+      payload.prompt = opts.prompt; payload.ratio = opts.ratio || "1:1";
+      if (opts.refImage) payload.refImage = opts.refImage;
+    }
+    var n = opts.variations || 1, imgs = [], last = null;
+    (function next() {
+      musePost(payload, function (d) {
+        last = d;
+        if (d && d.ok && d.image) imgs.push(d.image);
+        if (imgs.length < n && d && d.ok) { next(); return; }
+        if (imgs.length) cb({ ok: true, images: imgs, image: imgs[0],
+          engine: last.engine || "free", model: last.model, warning: last.warning || "" });
+        else cb({ ok: false, code: (last && last.code) || "ai_busy",
+          error: (last && last.error) || "AI busy — abar try korun." });
+      });
+    })();
+  }
+  /* Route by selected engine; Muse-key/bridge failure -> free worker
+     fallback WITH honest warning (never silently claim Muse). */
+  function museImageRoute(opts, cb) {
+    var eng = museEngine();
+    if (eng === "free") { museWorkerImage(opts, cb); return; }
+    var primary = eng === "muse-key" ? museDirectImage : museBridgeImage;
+    primary(opts, function (d) {
+      if (d && d.ok) { cb(d); return; }
+      var why = (d && d.error) || "";
+      museWorkerImage(opts, function (f) {
+        if (f && f.ok) { f.warning = why + " Tai Free AI diye korechi."; cb(f); }
+        else cb({ ok: false, error: why + " Free AI-o hoyni: " + ((f && f.error) || "") });
+      });
+    });
+  }
+  function museVariations() {
+    var el = $("museVariations");
+    return el && el.checked ? 2 : 1;
+  }
   var museQs = document.querySelectorAll(".muse-q");
   for (var mq = 0; mq < museQs.length; mq++) museQs[mq].addEventListener("click", function () {
     var type = this.getAttribute("data-muse-type");
@@ -928,10 +1055,10 @@
       wait.textContent = d.text; museLastReply = d.text;
       museHistory.push({ role: "user", content: text }, { role: "assistant", content: d.text });
       if (museHistory.length > 10) museHistory = museHistory.slice(-10);
-      wait.scrollIntoView({ block: "end" }); setStatus("Muse AI reply ready ✓", "ok");
+      wait.scrollIntoView({ block: "end" }); setStatus("Muse AI reply ready ✓ (" + (d.engine === "muse" ? "Muse" : "Free AI fallback") + ")", "ok");
     }
-    if (museQuickType) musePost({ action: "aiGenerate", type: museQuickType, language: "auto", topic: text }, done);
-    else musePost({ action: "aiChat", messages: museHistory.concat([{ role: "user", content: text }]) }, done);
+    if (museQuickType) musePost({ action: "aiGenerate", source: "panel", type: museQuickType, language: "auto", topic: text }, done);
+    else musePost({ action: "aiChat", source: "panel", messages: museHistory.concat([{ role: "user", content: text }]) }, done);
   }
   if ($("museSend")) $("museSend").addEventListener("click", museSend);
   if ($("museInput")) $("museInput").addEventListener("keydown", function (e) {
@@ -968,12 +1095,14 @@
     if (!prompt) { setStatus("Age image prompt likhun.", "err"); return; }
     var ratio = $("museImgRatio").value, btn = $("museImgGen");
     btn.disabled = true; setStatus("Muse image generate korche (" + ratio + ")… 15-45 sec lagte pare");
-    musePost({ action: "aiImage", prompt: prompt, ratio: ratio }, function (d) {
+    var ratioDims = { "1:1": [1024,1024], "4:5": [1024,1280], "9:16": [1080,1920], "16:9": [1920,1080], "3:2": [1536,1024], "2:3": [1024,1536] }[ratio] || [1024,1024];
+    museImageRoute({ kind: "generate", prompt: prompt, instruction: prompt, ratio: ratio,
+      width: ratioDims[0], height: ratioDims[1] }, function (d) {
       btn.disabled = false;
       if (!d || !d.ok || !d.image) { setStatus("⚠ Image generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
       try {
         var escPath = museWriteTempImage(d.image, "design360n_muse_image.png");
-        run('auraPlaceImageLayer("' + escPath + '", "Muse AI Image ' + ratio + '")', "Muse image layer bosano hoyeche ✓");
+        run('auraPlaceImageLayer("' + escPath + '", "Muse AI Image ' + ratio + '")', "Image layer bosano hoyeche ✓ " + engineNote(d));
       } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
     });
   });
@@ -1106,7 +1235,10 @@
     btn.disabled = true; setStatus("Product scene generate korche (" + ratio + ")… product exact thakbe, AI shudhu background banabe");
     /* AI = empty scene only (no refImage: flux must not redraw product);
        original product pixels composited back exactly on top. */
-    musePost({ action: "aiImage", prompt: PRODUCT_SCENE_PROMPT + prompt, ratio: ratio }, function (d) {
+    museImageRoute({ kind: "generate", prompt: PRODUCT_SCENE_PROMPT + prompt,
+      instruction: PRODUCT_SCENE_PROMPT + prompt, ratio: ratio,
+      width: ({ "1:1":1024,"4:5":1024,"9:16":1080,"16:9":1920,"3:2":1536,"2:3":1024 })[ratio] || 1024,
+      height: ({ "1:1":1024,"4:5":1280,"9:16":1920,"16:9":1080,"3:2":1024,"2:3":1536 })[ratio] || 1024 }, function (d) {
       btn.disabled = false;
       if (!d || !d.ok || !d.image) { setStatus("⚠ Generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
       var scene = new Image();
@@ -1118,7 +1250,7 @@
           run('auraPlaceImageLayer("' + escPath + '", "Muse Product Scene ' + ratio + '")',
               comp.mode === "busy"
                 ? "Product scene bosano hoyeche ✓ Product exact ache, kintu background busy bole product photo shoho boseche — transparent PNG ba plain background-er product dile shudhu product bosbe."
-                : "Product scene bosano hoyeche ✓ Product/text ekdom exact, AI shudhu background baniyeche.");
+                : "Product scene bosano hoyeche ✓ Product/text ekdom exact. " + engineNote(d));
         } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
       };
       scene.onerror = function () { setStatus("⚠ Scene load hoyni — abar try korun.", "err"); };
@@ -1295,7 +1427,7 @@
         for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / (80 * sc));
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
-      var guard = Math.max(2, Math.round(2 * sc)), f = Math.max(5, Math.round(5 * sc));
+      var guard = Math.max(8, Math.round(10 * sc)), f = Math.max(10, Math.round(14 * sc)); /* v2.96 anti-double: AI starts deeper inside fill */
       function distToRects(x, y) {
         var best = 1e9, r, dx, dy, dd;
         for (r = 0; r < rects.length; r++) {
@@ -1505,51 +1637,51 @@
           var maskB64 = mc.toDataURL("image/png").split(",")[1];
           setStatus("Free AI expanding (sharp HD)… 15-45 sec lagte pare");
           (function attemptExpand(retried) {
-          fetch(MUSE_API, {
-            method: "POST", headers: { "Content-Type": "text/plain" },
-            body: JSON.stringify({ action: "aiExpand",
-              image: canvasB64, refImage: canvasB64, mask: maskB64,
-              prompt: expandPrompt(prompt), width: tw, height: th, outWidth: outW, outHeight: outH })
-          })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
-            if (!data || !data.ok || !data.image) {
-              fail("⚠ AI expand hoyni: " + ((data && data.error) || "AI busy") + " — blur fill deya hoyni. Ektu pore abar try korun, ba niche offline Expand use korun.");
+          museImageRoute({ kind: "expand", prompt: expandPrompt(prompt),
+            instruction: "Generative Expand: fill only the blank white area, seamlessly connected to the photo — same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam. Foreground empty plain surface: no new chairs/tables/furniture/objects/people, no duplicated or warped furniture. Edge flowers/lights may continue. Product, packaging, label, logo and all text identical, do not redraw or move anything in the photo. " + prompt,
+            image: canvasB64, mask: maskB64, width: tw, height: th,
+            variations: museVariations() }, function (data) {
+            if (!data || !data.ok || !data.images || !data.images.length) {
+              fail("⚠ Expand hoyni: " + ((data && data.error) || "AI busy") + " — ektu pore abar try korun.");
               return;
             }
-            var ai = new Image();
-            ai.onload = function () {
-              try {
-                /* v2.91 band guard: retry once, then honest error — a
-                   white band is NEVER placed on the canvas. */
-                var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt, null);
-                if (chk.blank && !retried) {
-                  setStatus("AI sada band rekhe diyeche — abar try korchi…");
-                  attemptExpand(true); return;
-                }
-                if (chk.blank) {
-                  fail("⚠ AI expand-e sada band asche, tai result bosai nai. Abar try korun, ba Selection Expand use korun (khali jayga select kore).");
+            var paths = [], pending = data.images.length, blankSeen = false;
+            data.images.forEach(function (imgB64, vi) {
+              var ai = new Image();
+              ai.onload = function () {
+                try {
+                  var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt, null);
+                  if (chk.blank) blankSeen = true;
+                  else {
+                    var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true, holeRects);
+                    expandCornerAlpha(comp, c);
+                    var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand_" + vi + ".png");
+                    fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
+                    paths[vi] = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+                  }
+                } catch (eC) {}
+                if (--pending > 0) return;
+                paths = paths.filter(Boolean);
+                if (!paths.length) {
+                  if (blankSeen && !retried) { setStatus("AI sada band rekhe diyeche — abar try korchi…"); attemptExpand(true); return; }
+                  fail("⚠ AI expand-e sada band asche, tai result bosai nai. Abar try korun, ba Selection Expand use korun.");
                   return;
                 }
-                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true, holeRects);
-                expandCornerAlpha(comp, c);
-                var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
-                fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
-                var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
                 cs.evalScript("auraPrepareExpandCanvasExact(" + dpl + "," + dpt + "," + dpr + "," + dpb + ")", function (r2) {
                   var s2 = (r2 == null) ? "" : String(r2);
                   if (s2.indexOf("OK") !== 0) { fail(s2 || "Error: Canvas resize failed."); return; }
                   btn.disabled = false;
-                  run('auraPlaceAIResultExact("' + escOut + '", "Design360n Free AI Expand", 0, 0, ' +
-                      finalW + ", " + finalH + ")",
-                      "Free AI Expand placed — original full quality-te ache!");
+                  paths.forEach(function (escOut, i2) {
+                    run('auraPlaceAIResultExact("' + escOut + '", "Generative Expand ' + (i2 + 1) + '", 0, 0, ' +
+                        finalW + ", " + finalH + ", " + (i2 === 0 ? "true" : "false") + ")",
+                        "Expand placed ✓ " + engineNote(data) + (paths.length > 1 ? " 2 variation layer-e ache — eye icon diye toggle kore pochondo korun." : ""));
+                  });
                 });
-              } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
-            };
-            ai.onerror = function () { fail("⚠ AI result load hoyni — abar try korun."); };
-            ai.src = "data:" + (data.mimeType || "image/png") + ";base64," + data.image;
-          })
-          .catch(function (err) { fail("⚠ Network error — AI expand hoyni, blur fill-o deya hoyni. Internet check kore abar try korun. (" + err.message + ")"); });
+              };
+              ai.onerror = function () { if (--pending === 0 && !paths.filter(Boolean).length) fail("⚠ AI result load hoyni — abar try korun."); };
+              ai.src = "data:image/png;base64," + imgB64;
+            });
+          });
           })(false);
         } catch (e) { fail("Error: " + e.message); }
       };
@@ -1636,7 +1768,7 @@
       var j = i * 4;
       if (!sel[i]) { a[j + 3] = 0; continue; }
       var dd = depth[i] < 0 ? maxDepth : depth[i];
-      var aiAlpha = Math.max(0, Math.min(1, (dd - 2) / Math.max(4, featherPx)));
+      var aiAlpha = Math.max(0, Math.min(1, (dd - Math.max(6, featherPx)) / Math.max(6, featherPx * 1.6))); /* v2.96 anti-double guard */
       for (var c = 0; c < 3; c++)
         a[j + c] = Math.round(base[i*3+c] * (1 - aiAlpha) + a[j + c] * aiAlpha);
       a[j + 3] = 255;
@@ -1774,49 +1906,50 @@
           var maskB64 = mc.toDataURL("image/png").split(",")[1];
           setStatus("Selection Expand korche… 15-45 sec lagte pare");
           (function attemptSel(retried) {
-            fetch(MUSE_API, {
-              method: "POST", headers: { "Content-Type": "text/plain" },
-              body: JSON.stringify({ action: "aiExpand",
-                image: canvasB64, refImage: canvasB64, mask: maskB64,
-                prompt: expandPrompt(userPrompt),
-                width: tw, height: th, outWidth: tw, outHeight: th })
-            })
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-              if (!data || !data.ok || !data.image) {
+            museImageRoute({ kind: "expand", prompt: expandPrompt(userPrompt),
+              instruction: "Generative Expand: fill only the blank white area, seamlessly connected to the photo — same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam. Foreground empty plain surface: no new chairs/tables/furniture/objects/people, no duplicated or warped furniture. Edge flowers/lights may continue. Product, packaging, label, logo and all text identical, do not redraw or move anything in the photo. " + userPrompt,
+              image: canvasB64, mask: maskB64, width: tw, height: th,
+              variations: museVariations() }, function (data) {
+              if (!data || !data.ok || !data.images || !data.images.length) {
                 fail("⚠ Selection Expand hoyni: " + ((data && data.error) || "AI busy") + " — abar try korun.");
                 return;
               }
-              var ai = new Image();
-              ai.onload = function () {
-                try {
-                  var chk = expandBlankCheck(ai, tw, th, 0, 0, 0, 0, maskData);
-                  if (chk.blank && !retried) {
-                    setStatus("AI sada band rekhe diyeche — abar try korchi…");
-                    attemptSel(true); return;
-                  }
-                  if (chk.blank) {
-                    fail("⚠ AI sada band dicche, tai result bosai nai. Selection-ta ektu boro kore (image-er edge shoho) abar try korun.");
+              var paths = [], pending = data.images.length, blankSeen = false;
+              data.images.forEach(function (imgB64, vi) {
+                var ai = new Image();
+                ai.onload = function () {
+                  try {
+                    var chk = expandBlankCheck(ai, tw, th, 0, 0, 0, 0, maskData);
+                    if (chk.blank) blankSeen = true;
+                    else {
+                      var out = selectionCompositeCanvas(ai, compImg, fillMask, tw, th, feather);
+                      expandCornerAlpha(out, c);
+                      var outPath = pathMod.join(osMod.tmpdir(), "design360n_sel_expand_" + vi + ".png");
+                      fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
+                      paths[vi] = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+                    }
+                  } catch (eC) {}
+                  if (--pending > 0) return;
+                  paths = paths.filter(Boolean);
+                  if (!paths.length) {
+                    if (blankSeen && !retried) { setStatus("AI sada band rekhe diyeche — abar try korchi…"); attemptSel(true); return; }
+                    fail("⚠ AI sada band dicche, tai result bosai nai. Selection-ta ektu boro kore abar try korun.");
                     return;
                   }
-                  /* result ONLY inside selection; new layer */
-                  var out = selectionCompositeCanvas(ai, compImg, fillMask, tw, th, feather);
-                  expandCornerAlpha(out, c);
-                  var outPath = pathMod.join(osMod.tmpdir(), "design360n_sel_expand.png");
-                  fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
-                  var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
                   btn.disabled = false;
-                  run('auraPlaceAIResultExact("' + escOut + '", "Design360n Selection Expand", 0, 0, ' +
-                      docW + ", " + docH + ")",
-                      eff.emptyOnly
-                        ? "Sada/khali jayga fill korechi, image/product/text thik ache ✓ Notun layer-e boseche."
-                        : "Selection Expand placed — notun layer-e, original untouched ✓");
-                } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
-              };
-              ai.onerror = function () { fail("⚠ AI result load hoyni — abar try korun."); };
-              ai.src = "data:" + (data.mimeType || "image/png") + ";base64," + data.image;
-            })
-            .catch(function (err) { fail("⚠ Network error — Selection Expand hoyni. Internet check kore abar try korun. (" + err.message + ")"); });
+                  paths.forEach(function (escOut, i2) {
+                    run('auraPlaceAIResultExact("' + escOut + '", "Generative Expand ' + (i2 + 1) + '", 0, 0, ' +
+                        docW + ", " + docH + ", " + (i2 === 0 ? "true" : "false") + ")",
+                        (eff.emptyOnly
+                          ? "Sada/khali jayga fill korechi, image/product/text thik ache ✓ "
+                          : "Selection Expand placed ✓ ") + engineNote(data) +
+                        (paths.length > 1 ? " 2 variation layer-e ache — eye icon toggle kore pochondo korun." : ""));
+                  });
+                };
+                ai.onerror = function () { if (--pending === 0 && !paths.filter(Boolean).length) fail("⚠ AI result load hoyni — abar try korun."); };
+                ai.src = "data:image/png;base64," + imgB64;
+              });
+            });
           })(false);
         } catch (e) { fail("Error: " + e.message); }
       }
@@ -1852,29 +1985,34 @@
   }
 
   /* ---- Gemini AI Extreme Expand / Fill (BYOK Free API Key via CEP Node.js + fetch) ---- */
-  var gKeyInput = $("geminiApiKey");
-  if (gKeyInput) {
-    try { gKeyInput.value = localStorage.getItem("design360n_gemini_key") || ""; } catch (e) {}
-    gKeyInput.addEventListener("input", function () {
-      try { localStorage.setItem("design360n_gemini_key", gKeyInput.value.trim()); } catch (e) {}
+  /* Muse key + engine wiring (Gemini pattern-e Muse) */
+  var museKeyInput = $("museApiKey");
+  if (museKeyInput) {
+    try { museKeyInput.value = localStorage.getItem("design360n_muse_key") || ""; } catch (e) {}
+    museKeyInput.addEventListener("input", function () {
+      try { localStorage.setItem("design360n_muse_key", museKeyInput.value.trim()); } catch (e) {}
     });
   }
-  if ($("getGeminiKey")) $("getGeminiKey").addEventListener("click", function () {
-    cs.openURLInDefaultBrowser("https://aistudio.google.com/apikey");
-    setStatus("Opened Google AI Studio — create a free Gemini API key & paste it above.", "ok");
+  var museEngineSel = $("museEngine");
+  if (museEngineSel) {
+    try { museEngineSel.value = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) {}
+    museEngineSel.addEventListener("change", function () {
+      try { localStorage.setItem("design360n_muse_engine", museEngineSel.value); } catch (e) {}
+      setStatus("Engine: " + museEngineSel.options[museEngineSel.selectedIndex].text, "ok");
+    });
+  }
+  if ($("getMuseKey")) $("getMuseKey").addEventListener("click", function () {
+    cs.openURLInDefaultBrowser("https://dev.meta.ai/docs/overview");
+    setStatus("dev.meta.ai khulechi — API key baniye paste korun. Note: Muse API-te payment method lagbe ($0.01/image), free na. Free chaile Free Bridge select korun.", "ok");
   });
   if ($("runGeminiFill")) $("runGeminiFill").addEventListener("click", function () {
-    var apiKey = gKeyInput ? gKeyInput.value.trim() : "";
-    if (!apiKey) {
-      setStatus("Error: Paste your free Gemini API key first (click 'Get Free Key').", "err");
-      return;
-    }
+    /* v2.96: Muse route (key/bridge/free selector), Gemini removed */
     var userPrompt = $("genPrompt") ? ($("genPrompt").value || "").trim() : "";
     var finalPrompt = userPrompt
       ? ("Fill only white/empty margins as empty plain surface seamlessly connected to the photo: same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam, no cracks/patterns. Foreground stays completely empty: no new chairs, tables, furniture, objects or people, no duplicated/warped furniture. Edge-cut flowers/lights may continue. " + userPrompt + ". Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.")
       : "Seamlessly expand and fill all white or empty margins/sidebars as empty plain surface connected to the photo: same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam, no cracks/patterns. Foreground stays completely empty: no new chairs, tables, furniture, objects or people, no duplicated/warped furniture. Edge-cut flowers/lights may continue. Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.";
 
-    setStatus("Exporting canvas for Gemini AI…");
+    setStatus("Exporting canvas for Muse fill…");
     cs.evalScript("auraExportTempCanvas()", function (res) {
       var s = (res == null) ? "" : String(res);
       if (s.indexOf("PATH:") !== 0) { setStatus(s || "Error: Canvas export failed.", "err"); return; }
@@ -1887,37 +2025,15 @@
       try { b64 = fsMod.readFileSync(inPath).toString("base64"); }
       catch (eRd) { setStatus("Error: Could not read exported canvas PNG: " + eRd.message, "err"); return; }
 
-      setStatus("Gemini AI generating ultra-realistic fill…");
-      var url = (apiKey.indexOf("AQ.") === 0)
-        ? ("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-image:generateContent?key=" + encodeURIComponent(apiKey))
-        : ("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=" + encodeURIComponent(apiKey));
-      var payload = {
-        contents: [{
-          parts: [
-            { text: finalPrompt },
-            { inline_data: { mime_type: "image/png", data: b64 } }
-          ]
-        }],
-        generationConfig: { responseModalities: ["IMAGE", "TEXT"] }
-      };
-      fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (data && data.error) { setStatus("Error: Gemini API — " + (data.error.message || "Request failed"), "err"); return; }
-        var outB64 = null;
-        var cands = (data && data.candidates) ? data.candidates : [];
-        for (var i = 0; i < cands.length && !outB64; i++) {
-          var parts = (cands[i].content && cands[i].content.parts) ? cands[i].content.parts : [];
-          for (var j = 0; j < parts.length; j++) {
-            var idata = parts[j].inlineData || parts[j].inline_data;
-            if (idata && idata.data) { outB64 = idata.data; break; }
-          }
-        }
-        if (!outB64) { setStatus("Error: Gemini API returned no image. Try a clearer prompt or check API quota.", "err"); return; }
+      setStatus("Muse fill korche…");
+      var tmpImg = new Image();
+      tmpImg.onload = function () {
+      museImageRoute({ kind: "expand", prompt: expandPrompt(userPrompt),
+        instruction: finalPrompt, image: b64, mask: "",
+        width: Math.min(1920, tmpImg.naturalWidth), height: Math.min(1920, tmpImg.naturalHeight) },
+      function (data) {
+        if (!data || !data.ok || !data.image) { setStatus("⚠ Fill hoyni: " + ((data && data.error) || "AI busy"), "err"); return; }
+        var outB64 = data.image;
         /* PRODUCT/TEXT EXACT: AI layer alpha only where the original
            canvas is blank (white/transparent margin); original layer
            below untouched, feather inside the blank area only. */
@@ -1940,7 +2056,7 @@
               md[j] = md[j + 1] = md[j + 2] = blank ? 255 : 0; md[j + 3] = 255;
             }
             if (blankN < W * H * 0.01) {
-              setStatus("⚠ Canvas-e khali/sada margin nai — product/text exact rakhte Gemini fill bosai nai. Canvas boro kore khali jayga rekhe abar try korun, ba Selection Expand use korun.", "err");
+              setStatus("⚠ Canvas-e khali/sada margin nai — product/text exact rakhte Muse fill bosai nai. Canvas boro kore khali jayga rekhe abar try korun, ba Selection Expand use korun.", "err");
               return;
             }
             mctx.putImageData(mid, 0, 0);
@@ -1956,21 +2072,21 @@
             var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
             cs.evalScript("auraDocSize()", function (res2) {
               var m2 = String(res2 || "").match(/^(\d+)\|(\d+)$/);
-              if (m2) run('auraPlaceAIResultExact("' + escOut + '", "Design360n Gemini AI Fill", 0, 0, ' +
+              if (m2) run('auraPlaceAIResultExact("' + escOut + '", "Generative Expand", 0, 0, ' +
                           m2[1] + ", " + m2[2] + ")",
-                          "Gemini AI Fill placed — product/text exact, AI shudhu khali margin-e ✓");
-              else run('auraPlaceTempAIResult("' + escOut + '", "Design360n Gemini AI Fill")', "Gemini AI Fill placed!");
+                          "Fill placed — product/text exact, AI shudhu khali margin-e ✓");
+              else run('auraPlaceTempAIResult("' + escOut + '", "Generative Expand")', "Muse Fill placed!");
             });
-          } catch (eG) { setStatus("Error: Gemini result sajate problem — " + eG.message, "err"); }
+          } catch (eG) { setStatus("Error: Muse result sajate problem — " + eG.message, "err"); }
         }
         origImg.onload = geminiComposite; aiImg.onload = geminiComposite;
-        origImg.onerror = aiImg.onerror = function () { setStatus("⚠ Gemini result load hoyni — abar try korun.", "err"); };
+        origImg.onerror = aiImg.onerror = function () { setStatus("⚠ Muse result load hoyni — abar try korun.", "err"); };
         origImg.src = "data:image/png;base64," + b64;
         aiImg.src = "data:image/png;base64," + outB64;
-      })
-      .catch(function (err) {
-        setStatus("Error: Network/Gemini API call failed — " + err.message, "err");
       });
+      };
+      tmpImg.onerror = function () { setStatus("Error: Canvas image load failed.", "err"); };
+      tmpImg.src = "data:image/png;base64," + b64;
     });
   });
 
@@ -2683,20 +2799,14 @@
     });
   }
   if ($("runUpscaleGemini")) $("runUpscaleGemini").addEventListener("click", function () {
-    var apiKey = "";
-    try { apiKey = (localStorage.getItem("design360n_gemini_key") || "").trim(); } catch (eK) {}
-    if (!apiKey) {
-      setStatus("Age 'Photo Expand Pro'-te apnar Gemini API Key save korun, ba '1-Click Pro Upscale (Offline)' use korun!", "err");
-      return;
-    }
+    /* v2.96: Muse upscale (key/bridge/free selector), Gemini removed */
     var scaleVal = $("upScale").value;
     var o = "{scale:" + scaleVal +
       ", mode:'" + $("upMode").value + "'" +
       ", sharp:" + Math.round(Number($("upSharp").value) * 0.65) +
       ", noise:" + $("upNoise").value +
       ", grain:" + $("upGrain").checked + "}";
-
-    setStatus("Step 1/3: Exporting clean photo for Gemini AI Super-Resolution…");
+    setStatus("Step 1/3: Exporting clean photo for Muse upscale…");
     cs.evalScript("auraExportTempCanvas()", function (expRes) {
       var sRes = String(expRes || "");
       if (sRes.indexOf("PATH:") !== 0) { setStatus(sRes || "Error exporting canvas.", "err"); return; }
@@ -2704,55 +2814,36 @@
       var fsMod = null;
       try { fsMod = require("fs"); } catch (eF) {}
       if (!fsMod || !fsMod.existsSync(tmpPath)) { setStatus("Error: Temp PNG not found.", "err"); return; }
-
-      setStatus("Step 2/3: Reconstructing ultra-sharp 4K details with Gemini AI…");
+      setStatus("Step 2/3: Muse diye detail restore/upscale korche…");
       var b64 = fsMod.readFileSync(tmpPath).toString("base64");
-      var promptText = "Ultra-high-resolution AI photo restoration and deblurring: dramatically restore crisp facial details, sharp eyes, natural skin pores, individual hair strands, clean fabric/product texture, and razor-sharp edges while keeping the EXACT same person, face identity, pose, colors, background, and layout. Photorealistic 4K studio quality, zero blur, zero artifacts.";
-      var isVertexExpress = apiKey.indexOf("AQ.") === 0;
-      var url = isVertexExpress
-        ? ("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-image:generateContent?key=" + encodeURIComponent(apiKey))
-        : ("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=" + encodeURIComponent(apiKey));
-
-      fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [
-            { text: promptText },
-            { inlineData: { mimeType: "image/png", data: b64 } }
-          ]}],
-          generationConfig: { responseModalities: ["IMAGE", "TEXT"] }
-        })
-      }).then(function (r) { return r.json(); }).then(function (data) {
-        if (data && data.error) {
-          setStatus("Gemini API Error: " + (data.error.message || JSON.stringify(data.error)), "err");
-          return;
-        }
-        var parts = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
-        var outB64 = null;
-        for (var i = 0; i < parts.length; i++) {
-          if (parts[i].inlineData && parts[i].inlineData.data) { outB64 = parts[i].inlineData.data; break; }
-        }
-        if (!outB64) {
-          setStatus("Gemini returned no image (try Offline Pro Upscale).", "err");
-          return;
-        }
-        var outPath = tmpPath.replace(/\.png$/i, "_ai_upscaled.png");
-        fsMod.writeFileSync(outPath, Buffer.from(outB64, "base64"));
-        var escPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        setStatus("Step 3/3: Placing AI-restored photo & scaling " + scaleVal + "x…");
-        cs.evalScript('auraPlaceTempAIResult("' + escPath + '", "Gemini AI Restored")', function (pRes) {
-          if (String(pRes || "").indexOf("Error:") === 0) { setStatus(pRes, "err"); return; }
-          cs.evalScript("auraUpscalePro(" + o + ")", function (upRes) {
-            setStatus(upRes || "Gemini AI 4K Upscale complete!", String(upRes || "").indexOf("Error:") === 0 ? "err" : "ok");
+      var tImg = new Image();
+      tImg.onload = function () {
+        museImageRoute({ kind: "upscale", image: b64,
+          prompt: "upscale enhance restore detail, content/product/text exact",
+          instruction: "Upscale and enhance this exact image: restore crisp detail, sharp edges, natural texture, remove blur and noise. Keep the EXACT same content, people, face identity, product, packaging, label, all text and logo, colours, layout and background — change nothing, add nothing, no new text. Photorealistic.",
+          width: Math.min(1920, Math.round(tImg.naturalWidth * 1.5)),
+          height: Math.min(1920, Math.round(tImg.naturalHeight * 1.5)) }, function (data) {
+          if (!data || !data.ok || !data.image) {
+            setStatus("⚠ Muse upscale hoyni: " + ((data && data.error) || "AI busy") + " (Offline Pro Upscale-o ache)", "err");
+            return;
+          }
+          var outPath = tmpPath.replace(/\.png$/i, "_ai_upscaled.png");
+          fsMod.writeFileSync(outPath, Buffer.from(data.image, "base64"));
+          var escPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          setStatus("Step 3/3: Placing Muse-upscaled photo & scaling " + scaleVal + "x…");
+          cs.evalScript('auraPlaceTempAIResult("' + escPath + '", "Muse AI Upscaled")', function (pRes) {
+            if (String(pRes || "").indexOf("Error:") === 0) { setStatus(pRes, "err"); return; }
+            cs.evalScript("auraUpscalePro(" + o + ")", function (upRes) {
+              setStatus((upRes || "Muse Upscale complete!") + " " + engineNote(data),
+                String(upRes || "").indexOf("Error:") === 0 ? "err" : "ok");
+            });
           });
         });
-      }).catch(function (err) {
-        setStatus("Gemini AI network error: " + err.message, "err");
-      });
+      };
+      tImg.onerror = function () { setStatus("Error: Exported photo load failed.", "err"); };
+      tImg.src = "data:image/png;base64," + b64;
     });
   });
-
 
   /* Home live tool search filter (v2.75) */
   if ($("homeSearch")) {

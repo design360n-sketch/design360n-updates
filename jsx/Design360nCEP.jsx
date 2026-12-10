@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.95";
+var DESIGN360N_VERSION = "2.96";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3597,7 +3597,7 @@ function auraExportSelectionExpand() {
    as a new top layer. Client adds 1px near-invisible corner alpha so the
    layer bounds equal the full PNG rect; old bounds-fit-to-canvas stretched
    one-sided pads (alpha hole touching an edge) and misaligned the result. */
-function auraPlaceAIResultExact(filePath, layerName, x, y, w, h) {
+function auraPlaceAIResultExact(filePath, layerName, x, y, w, h, visible) {
     var doc = needDoc();
     if (!doc) return "Error: No open document.";
     var oldU = app.preferences.rulerUnits;
@@ -3620,6 +3620,7 @@ function auraPlaceAIResultExact(filePath, layerName, x, y, w, h) {
             b = lyr.bounds;
             lyr.translate(UnitValue(x - b[0].as("px"), "px"), UnitValue(y - b[1].as("px"), "px"));
         }
+        if (visible === false) { try { lyr.visible = false; } catch (eV) {} }
         return "OK: " + lyr.name + " placed at exact rect " + w + "x" + h + ".";
     } catch (e) {
         return "Error: Could not place AI result — " + e.message;
