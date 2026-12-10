@@ -1391,7 +1391,7 @@
           <div id="wsMuseStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
         </div>
 
-        <div class="card">
+        <div class="card muse-premium">
           <div class="card-title"><span>🖼 Muse Image — new image generate</span></div>
           <div class="field"><textarea id="wsMuseImgPrompt" rows="2" placeholder="Image prompt likhun — jemon: Eid food poster background, biryani plate, warm light"></textarea></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -1401,7 +1401,19 @@
           <div id="wsMuseImgStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
           <p style="font-size:11px;opacity:.75;margin-top:6px;">Generate hole image artboard-e bosbe (ratio onujayi size).</p>
         </div>
-        <div class="card">
+        <div class="card muse-premium">
+          <div class="card-title"><span>📦 Muse Product Image — product upload kore scene banan</span></div>
+          <label class="muse-upload">⬆ Product image upload korun (JPG/PNG)<input type="file" id="wsMuseProdFile" accept="image/*"></label>
+          <img id="wsMuseProdPreview" class="muse-prod-preview" style="display:none;" alt="Product preview">
+          <div class="field"><textarea id="wsMuseProdPrompt" rows="2" placeholder="Scene/background likhun — jemon: wooden table, cafe background, warm light, steam"></textarea></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="wsMuseProdRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
+            <button id="wsMuseProdGen" type="button" class="btn btn-primary">Generate Scene</button>
+          </div>
+          <div id="wsMuseProdStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
+          <p style="font-size:11px;opacity:.75;margin-top:6px;">Apnar product-ta rekhei AI notun scene/background banabe. Result artboard-e bosbe.</p>
+        </div>
+        <div class="card muse-premium">
           <div class="card-title"><span>⤢ Muse Expand — selected image expand</span></div>
           <div class="field"><textarea id="wsMuseExpPrompt" rows="2" placeholder="Optional: ki diye expand hobe — jemon: more sky and green field"></textarea></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -1411,7 +1423,7 @@
           <div id="wsMuseExpStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
           <p style="font-size:11px;opacity:.75;margin-top:6px;">Image select kore Expand chaple selected image ratio-te expand hobe; select na thakle active artboard expand hobe. Result notun image hisebe artboard-e bosbe, original thakbe.</p>
         </div>
-        <div class="card" id="wsBijoyCard">
+        <div class="card muse-premium" id="wsBijoyCard">
           <div class="card-title"><span>Bangla Bijoy Converter — Unicode ⇄ ANSI (SutonnyMJ)</span></div>
           <div class="field"><label>Unicode Bangla</label><textarea id="wsBijoyUni" rows="3" placeholder="যেমন: আমার সোনার বাংলা"></textarea></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;">

@@ -5244,43 +5244,141 @@ function dmPlaceMuseImage(filePath, name) {
         return "Error: Image bosano jayni — " + err.message;
     }
 }
+/* Muse Expand source export (v17.7.31 — selection fix).
+   Supports PlacedItem / RasterItem / GroupItem (incl. clipping groups) /
+   PathItem / text / any mix: bounds from visibleBounds (clipping + stroke
+   respected), geometricBounds fallback. Primary method: temporary artboard
+   exactly over the selection bounds + PNG24 export (in-place, nothing copied,
+   placed/raster/clipped content exports as seen). Fallback: duplicate into a
+   temp document sized to the bounds. No selection -> active artboard, and the
+   returned mode says so (panel shows it, never silent).
+   Returns "PATH:<file>|<pxW>|<pxH>|<selection|artboard>|<types>"
+   or "Error: <actual reason>". */
+function dmMuseItemBounds(item) {
+    var b = null;
+    try { b = item.visibleBounds; } catch (eV) { b = null; }
+    if (!b || b.length < 4 || !isFinite(b[0]) || !isFinite(b[1]) ||
+        !isFinite(b[2]) || !isFinite(b[3]) || b[2] <= b[0] || b[1] <= b[3]) {
+        try { b = item.geometricBounds; } catch (eG) { b = null; }
+    }
+    if (!b || b.length < 4 || !isFinite(b[0]) || b[2] <= b[0] || b[1] <= b[3]) return null;
+    return b;
+}
 function dmExportMuseSource() {
+    var doc = null, tmpDoc = null, tmpAbIndex = -1, prevAbIndex = -1;
+    var selItems = [], mode = "artboard", types = "";
     try {
-        if (!app.documents.length) return "Error: No open document. Age ekta document khulun.";
-        var doc = app.activeDocument;
+        if (!app.documents.length) return "Error: No open document. Age ekta document khulun, image select kore abar try korun.";
+        doc = app.activeDocument;
         var tmpFile = new File(Folder.temp.fsName + "/design360n_muse_expand_in.png");
         if (tmpFile.exists) { try { tmpFile.remove(); } catch (e0) {} }
-        var sel = doc.selection;
-        var opts = new ExportOptionsPNG24();
-        opts.transparency = false;
-        opts.antiAliasing = true;
+
+        /* ---- collect selection ---- */
+        var sel = null;
+        try { sel = doc.selection; } catch (eSel) { sel = null; }
+        if (sel && sel.typename === "TextRange") {
+            return "Error: Text edit mode-e selection ache — Esc chap diye image/object select korun, tarpor Expand korun.";
+        }
+        var rect = null;
         if (sel && sel.length > 0) {
-            /* export selection only: copy to temp doc sized to its bounds */
-            var x0 = 1e9, y0 = -1e9, x1 = -1e9, y1 = 1e9, i, b;
+            var x0 = 1e9, y0 = -1e9, x1 = -1e9, y1 = 1e9, i, b, it;
             for (i = 0; i < sel.length; i++) {
-                b = sel[i].geometricBounds;
+                it = sel[i];
+                if (!it || !it.typename) continue;
+                try { if (it.guides) continue; } catch (eGd) {}
+                try { if (it.hidden) continue; } catch (eHd) {}
+                b = dmMuseItemBounds(it);
+                if (!b) continue;
+                selItems.push(it);
+                if (types.indexOf(it.typename) < 0) types += (types ? "+" : "") + it.typename;
                 if (b[0] < x0) x0 = b[0]; if (b[1] > y0) y0 = b[1];
                 if (b[2] > x1) x1 = b[2]; if (b[3] < y1) y1 = b[3];
             }
-            var w = Math.max(10, x1 - x0), h = Math.max(10, y0 - y1);
-            var tmp = app.documents.add(DocumentColorSpace.RGB, w, h);
-            for (i = 0; i < sel.length; i++) {
-                var dup = sel[i].duplicate(tmp, ElementPlacement.PLACEATEND);
-                dup.position = [dup.position[0] - x0, dup.position[1] - (y0 - h)];
+            if (selItems.length > 0 && x1 > x0 && y0 > y1) {
+                rect = [x0, y0, x1, y1];
+                mode = "selection";
+            } else if (sel.length > 0) {
+                return "Error: Selected object-er size pawa jayni (guide/hidden/locked?). Image ba object select kore abar try korun.";
             }
-            opts.artBoardClipping = true;
-            tmp.exportFile(tmpFile, ExportType.PNG24, opts);
-            tmp.close(SaveOptions.DONOTSAVECHANGES);
-            app.activeDocument = doc;
-            return "PATH:" + tmpFile.fsName + "|" + Math.round(w) + "|" + Math.round(h) + "|selection";
         }
-        /* no selection: export active artboard */
-        var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+        if (!rect) {
+            rect = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+            mode = "artboard";
+            types = "Artboard";
+        }
+        var w = Math.abs(rect[2] - rect[0]), h = Math.abs(rect[1] - rect[3]);
+        if (w < 2 || h < 2) return "Error: Selected area khub chhoto (" + Math.round(w) + "x" + Math.round(h) + " pt) — boro image/area select korun.";
+
+        /* export scale: long side ~1400px (small placed image upscaled for AI,
+           huge artboard downscaled), clamped 10%..400% */
+        var scalePct = Math.round(Math.min(400, Math.max(10, 1400 / Math.max(w, h) * 100)));
+        var opts = new ExportOptionsPNG24();
+        opts.transparency = false;
+        opts.antiAliasing = true;
         opts.artBoardClipping = true;
-        doc.exportFile(tmpFile, ExportType.PNG24, opts);
-        return "PATH:" + tmpFile.fsName + "|" + Math.round(Math.abs(ab[2] - ab[0])) +
-               "|" + Math.round(Math.abs(ab[3] - ab[1])) + "|artboard";
+        try { opts.horizontalScale = scalePct; opts.verticalScale = scalePct; } catch (eSc) {}
+
+        var exported = false, errA = "", errB = "";
+
+        /* ---- method A: temp artboard over exact bounds, export in place ---- */
+        try {
+            prevAbIndex = doc.artboards.getActiveArtboardIndex();
+            if (mode === "selection") {
+                doc.artboards.add([rect[0], rect[1], rect[2], rect[3]]);
+                tmpAbIndex = doc.artboards.length - 1;
+                doc.artboards.setActiveArtboardIndex(tmpAbIndex);
+            }
+            doc.exportFile(tmpFile, ExportType.PNG24, opts);
+            exported = tmpFile.exists && tmpFile.length > 0;
+            if (!exported) errA = "export file toiri hoyni";
+        } catch (eA) {
+            errA = eA.message + (eA.line ? " (line " + eA.line + ")" : "");
+        }
+        /* always remove temp artboard + restore active artboard/selection */
+        if (tmpAbIndex >= 0) {
+            try { doc.artboards.remove(tmpAbIndex); } catch (eRm) {}
+            tmpAbIndex = -1;
+        }
+        if (prevAbIndex >= 0) {
+            try { doc.artboards.setActiveArtboardIndex(Math.min(prevAbIndex, doc.artboards.length - 1)); } catch (eAb) {}
+        }
+        if (selItems.length > 0) { try { doc.selection = selItems; } catch (eRs) {} }
+
+        /* ---- method B fallback: duplicate into temp doc sized to bounds ---- */
+        if (!exported && mode === "selection") {
+            try {
+                if (tmpFile.exists) { try { tmpFile.remove(); } catch (e1) {} }
+                tmpDoc = app.documents.add(DocumentColorSpace.RGB, w, h);
+                for (var j = 0; j < selItems.length; j++) {
+                    var dup = selItems[j].duplicate(tmpDoc, ElementPlacement.PLACEATEND);
+                    /* temp doc artboard is [0,h,w,0]: left' = left-x0,
+                       top' = top-y0+h */
+                    dup.position = [dup.position[0] - rect[0],
+                                    dup.position[1] - rect[1] + h];
+                }
+                tmpDoc.exportFile(tmpFile, ExportType.PNG24, opts);
+                exported = tmpFile.exists && tmpFile.length > 0;
+                if (!exported) errB = "export file toiri hoyni";
+            } catch (eB) {
+                errB = eB.message + (eB.line ? " (line " + eB.line + ")" : "");
+            }
+            if (tmpDoc) { try { tmpDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (eCl) {} tmpDoc = null; }
+            try { app.activeDocument = doc; } catch (eAd) {}
+            if (selItems.length > 0) { try { doc.selection = selItems; } catch (eRs2) {} }
+        }
+
+        if (!exported) {
+            return "Error: Image export hoyni. Method A: " + (errA || "?") +
+                   (errB ? " | Method B: " + errB : "") +
+                   " — image unlock kore, onno document-e try korun.";
+        }
+        return "PATH:" + tmpFile.fsName + "|" + Math.round(w * scalePct / 100) +
+               "|" + Math.round(h * scalePct / 100) + "|" + mode + "|" + types;
     } catch (err) {
-        return "Error: Image export hoyni — " + err.message;
+        if (tmpDoc) { try { tmpDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (eC2) {} }
+        if (doc && tmpAbIndex >= 0) { try { doc.artboards.remove(tmpAbIndex); } catch (eR2) {} }
+        if (doc) { try { app.activeDocument = doc; } catch (eA2) {} }
+        return "Error: Image export hoyni — " + err.message +
+               (err.line ? " (line " + err.line + ")" : "");
     }
 }

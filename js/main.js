@@ -1,6 +1,6 @@
-/* Design360n v2.86 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.87 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.86";
+  var PANEL_VERSION = "2.87";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -977,6 +977,47 @@
       } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
     });
   });
+  /* ---- Muse Product Image: upload product -> scene generate ---- */
+  var museProductRef = "";
+  if ($("museProdFile")) $("museProdFile").addEventListener("change", function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    if (!/^image\//.test(file.type || "")) { setStatus("Image file select korun (JPG/PNG/WebP).", "err"); return; }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var sc = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * sc));
+        c.height = Math.max(1, Math.round(img.naturalHeight * sc));
+        var cx = c.getContext("2d");
+        cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, c.width, c.height);
+        cx.drawImage(img, 0, 0, c.width, c.height);
+        museProductRef = c.toDataURL("image/jpeg", 0.92).split(",")[1];
+        if ($("museProdPreview")) { $("museProdPreview").src = reader.result; $("museProdPreview").style.display = "block"; }
+        setStatus("Product ready ✓ " + (file.name || "") + " — scene prompt likhe Generate korun.", "ok");
+      };
+      img.onerror = function () { setStatus("Product image load hoyni — onno file try korun.", "err"); };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+  if ($("museProdGen")) $("museProdGen").addEventListener("click", function () {
+    var prompt = ($("museProdPrompt").value || "").trim();
+    if (!museProductRef) { setStatus("Age product image upload korun.", "err"); return; }
+    if (!prompt) { setStatus("Scene/background prompt likhun — jemon: wooden table, cafe background.", "err"); return; }
+    var ratio = $("museProdRatio").value, btn = $("museProdGen");
+    btn.disabled = true; setStatus("Product scene generate korche (" + ratio + ")… 15-45 sec lagte pare");
+    musePost({ action: "aiImage", prompt: prompt, ratio: ratio, refImage: museProductRef }, function (d) {
+      btn.disabled = false;
+      if (!d || !d.ok || !d.image) { setStatus("⚠ Generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
+      try {
+        var escPath = museWriteTempImage(d.image, "design360n_muse_product.png");
+        run('auraPlaceImageLayer("' + escPath + '", "Muse Product Scene ' + ratio + '")', "Product scene layer bosano hoyeche ✓");
+      } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+    });
+  });
   if ($("museExpRun")) $("museExpRun").addEventListener("click", function () {
     var ratio = $("museExpRatio").value, btn = $("museExpRun");
     var parts = ratio.split(":"), rw = parseFloat(parts[0]), rh = parseFloat(parts[1]);
@@ -1041,10 +1082,11 @@
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
           /* mirrored edge context (sharper than stretch/blur) + original */
-          ctx.save(); ctx.translate(pl + dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl - dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, -dw, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt + dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt - dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, -dh, dw, dh); ctx.restore();
+          ctx.drawImage(img, 0, 0, sw, sh, 0, 0, tw, th);
+          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
           ctx.drawImage(img, 0, 0, sw, sh, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");

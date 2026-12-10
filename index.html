@@ -203,6 +203,17 @@
         <p class="hint small">Generate hole image notun layer hisebe canvas-e bosbe (ratio onujayi size).</p>
       </div>
       <div class="muse-img-box">
+        <div class="tool-name" style="font-size:14px;">📦 Muse Product Image — product upload kore scene banan</div>
+        <label class="muse-upload">⬆ Product image upload korun (JPG/PNG)<input type="file" id="museProdFile" accept="image/*"></label>
+        <img id="museProdPreview" class="muse-prod-preview" style="display:none;" alt="Product preview">
+        <textarea id="museProdPrompt" rows="2" placeholder="Scene/background likhun — jemon: wooden table, cafe background, warm light, steam"></textarea>
+        <div class="row2">
+          <select id="museProdRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
+          <button id="museProdGen" class="primary">Generate Scene</button>
+        </div>
+        <p class="hint small">Apnar product-ta rekhei AI notun scene/background banabe. Result notun layer-e bosbe.</p>
+      </div>
+      <div class="muse-img-box">
         <div class="tool-name" style="font-size:14px;">⤢ Muse Expand — current image expand</div>
         <textarea id="museExpPrompt" rows="2" placeholder="Optional: ki diye expand hobe — jemon: more sky and green field"></textarea>
         <div class="row2">

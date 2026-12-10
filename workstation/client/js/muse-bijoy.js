@@ -1,4 +1,4 @@
-/* Design360n Workstation — Muse AI chat + Bangla Bijoy converter (v17.7.29).
+/* Design360n Workstation — Muse AI chat + Bangla Bijoy converter (v17.7.31).
    Muse backend: free Design360n cloud AI (worker aiChat/aiGenerate, no key).
    Bijoy: BijoyConverter from js/bijoy.js (Unicode <-> ANSI/SutonnyMJ). */
 (function () {
@@ -121,13 +121,46 @@
     fs.writeFileSync(out, Buffer.from(b64, "base64"));
     return out;
   }
-  function placeMuseImage(b64, name, statusEl) {
+  function placeMuseImage(b64, name, statusEl, logFn) {
     var out = writeTempImage(b64, "design360n_muse_image.png");
     if (!out) { if (statusEl) statusEl.textContent = "Error: CEP Node fs unavailable."; return; }
     if (!cs) { if (statusEl) statusEl.textContent = "Illustrator connection nai."; return; }
+    if (logFn) logFn("Result artboard-e bosacchi…");
     cs.evalScript("dmPlaceMuseImage('" + escJSX(out) + "','" + escJSX(name) + "')", function (res) {
-      if (statusEl) statusEl.textContent = String(res || "Image bosano hoyeche ✓");
+      var msg = String(res || "Image bosano hoyeche ✓");
+      if (logFn) logFn(msg); else if (statusEl) statusEl.textContent = msg;
     });
+  }
+  /* product photo -> refImage (<=512px jpeg, flux reference limit) */
+  var productRefB64 = "", productName = "";
+  function readProductFile(file, statusEl, previewEl, done) {
+    if (!file) return;
+    if (!/^image\//.test(file.type || "")) {
+      if (statusEl) statusEl.textContent = "⚠ Image file select korun (JPG/PNG/WebP)."; return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var sc = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * sc));
+        c.height = Math.max(1, Math.round(img.naturalHeight * sc));
+        var cx = c.getContext("2d");
+        cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, c.width, c.height);
+        cx.drawImage(img, 0, 0, c.width, c.height);
+        productRefB64 = c.toDataURL("image/jpeg", 0.92).split(",")[1];
+        productName = file.name || "product";
+        if (previewEl) { previewEl.src = reader.result; previewEl.style.display = "block"; }
+        if (statusEl) statusEl.textContent = "Product ready ✓ " + productName +
+          " (" + img.naturalWidth + "×" + img.naturalHeight + ") — scene prompt likhe Generate korun.";
+        if (done) done();
+      };
+      img.onerror = function () { if (statusEl) statusEl.textContent = "⚠ Product image load hoyni — onno file try korun."; };
+      img.src = reader.result;
+    };
+    reader.onerror = function () { if (statusEl) statusEl.textContent = "⚠ File pora jayni."; };
+    reader.readAsDataURL(file);
   }
   if ($("wsMuseImgGen")) $("wsMuseImgGen").addEventListener("click", function () {
     var prompt = ($("wsMuseImgPrompt").value || "").trim();
@@ -152,12 +185,22 @@
     var prompt = ($("wsMuseExpPrompt").value || "").trim();
     if (!cs) { if (st) st.textContent = "Illustrator connection nai."; return; }
     btn.disabled = true;
-    function fail(msg) { btn.disabled = false; if (st) st.textContent = msg; }
-    if (st) st.textContent = "Selected image export korchi…";
+    var steps = [];
+    function logStep(msg) {
+      steps.push(msg);
+      if (st) { st.style.whiteSpace = "pre-line"; st.textContent = steps.join("\n"); }
+    }
+    function fail(msg) { btn.disabled = false; logStep(msg); }
+    logStep("1/4 Selected image/area export korchi…");
     cs.evalScript("dmExportMuseSource()", function (res) {
       var s = String(res || "");
       if (s.indexOf("PATH:") !== 0) { fail(s || "Error: Image export hoyni. Document khola ache to?"); return; }
-      var inPath = s.substring(5).split("|")[0].trim();
+      var parts = s.substring(5).split("|");
+      var inPath = parts[0].trim();
+      var expMode = (parts[3] || "").trim(), expTypes = (parts[4] || "").trim();
+      logStep(expMode === "selection"
+        ? "✓ Selection export hoyeche" + (expTypes ? " (" + expTypes + ")" : "") + " — " + (parts[1] || "?") + "×" + (parts[2] || "?") + "px"
+        : "⚠ Selection chilo na — pura active artboard export hoyeche (" + (parts[1] || "?") + "×" + (parts[2] || "?") + "px). Shudhu image chaile select kore abar korun.");
       var fs = nodeReq("fs");
       if (!fs) { fail("Error: CEP Node fs unavailable."); return; }
       var img = new Image();
@@ -177,11 +220,14 @@
           var pl = Math.round((tw - dw) / 2), pt = Math.round((th - dh) / 2);
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
-          ctx.save(); ctx.translate(pl + dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl - dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt + dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt - dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
-          ctx.drawImage(img, 0, 0, dw, dh);
+          /* bg: stretched copy fills corners; mirrored edges fill pads;
+             original centred at (pl,pt) — mask black area must match it */
+          ctx.drawImage(img, 0, 0, tw, th);
+          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, dw, dh); ctx.restore();
+          ctx.drawImage(img, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
@@ -193,7 +239,7 @@
           rc.getContext("2d").drawImage(c, 0, 0, rc.width, rc.height);
           var outW = Math.min(1920, Math.max(1024, finalW)), outH = Math.round(outW / target / 8) * 8;
           if (outH > 1920) { outH = 1920; outW = Math.round(outH * target / 8) * 8; }
-          if (st) st.textContent = "Muse expand korche (" + ratio + ")… 15-45 sec lagte pare";
+          logStep("2/4 Canvas ready (" + tw + "×" + th + ") — 3/4 Muse expand korche (" + ratio + ")… 15-45 sec lagte pare");
           musePost({ action: "aiExpand",
             image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
             refImage: rc.toDataURL("image/jpeg", 0.92).split(",")[1],
@@ -202,9 +248,10 @@
           }, function (d) {
             btn.disabled = false;
             if (!d || !d.ok || !d.image) {
-              if (st) st.textContent = "⚠ Expand hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.";
+              logStep("⚠ Expand hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.");
               return;
             }
+            logStep("✓ AI result esheche — 4/4 original bosiye place korchi…");
             var ai = new Image();
             ai.onload = function () {
               try {
@@ -216,17 +263,39 @@
                 var sx = comp.width / tw, sy = comp.height / th;
                 cx.drawImage(img, pl * sx, pt * sy, dw * sx, dh * sy);
                 placeMuseImage(comp.toDataURL("image/png").split(",")[1],
-                  "Muse AI Expand " + ratio, st);
+                  "Muse AI Expand " + ratio, st, logStep);
               } catch (eC) { if (st) st.textContent = "Error: Result sajate problem — " + eC.message; }
             };
-            ai.onerror = function () { if (st) st.textContent = "⚠ AI result load hoyni — abar try korun."; };
+            ai.onerror = function () { logStep("⚠ AI result load hoyni — abar try korun."); };
             ai.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
           });
         } catch (e) { fail("Error: " + e.message); }
       };
-      img.onerror = function () { fail("Error: Exported image load hoyni."); };
+      img.onerror = function () { fail("Error: Exported image load hoyni (" + inPath + ")."); };
       try { img.src = "data:image/png;base64," + fs.readFileSync(inPath).toString("base64"); }
       catch (eRd) { fail("Error: Exported image pora jayni — " + eRd.message); }
+    });
+  });
+
+  /* ---- Muse Product Image: upload product -> scene generate ---- */
+  if ($("wsMuseProdFile")) $("wsMuseProdFile").addEventListener("change", function () {
+    readProductFile(this.files && this.files[0], $("wsMuseProdStatus"), $("wsMuseProdPreview"));
+  });
+  if ($("wsMuseProdGen")) $("wsMuseProdGen").addEventListener("click", function () {
+    var st = $("wsMuseProdStatus"), btn = $("wsMuseProdGen");
+    var prompt = ($("wsMuseProdPrompt").value || "").trim();
+    if (!productRefB64) { if (st) st.textContent = "Age product image upload korun."; return; }
+    if (!prompt) { if (st) st.textContent = "Scene/background prompt likhun — jemon: wooden table, cafe background, warm light."; return; }
+    var ratio = $("wsMuseProdRatio").value;
+    btn.disabled = true;
+    if (st) st.textContent = "Product scene generate korche (" + ratio + ")… 15-45 sec lagte pare";
+    musePost({ action: "aiImage", prompt: prompt, ratio: ratio, refImage: productRefB64 }, function (d) {
+      btn.disabled = false;
+      if (!d || !d.ok || !d.image) {
+        if (st) st.textContent = "⚠ Generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.";
+        return;
+      }
+      placeMuseImage(d.image, "Muse Product Scene " + ratio, st);
     });
   });
 
