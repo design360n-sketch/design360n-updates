@@ -239,6 +239,45 @@
     } catch (e) {}
     return comp;
   }
+
+  /* v17.7.35: strong default outpaint instruction in prompt field itself
+     (worker prompt update undeployed; worker slices prompt to 300 chars) */
+  var EXPAND_DEFAULT_PROMPT = "Fill ONLY the blank white/selected area, continuing the same scene, light, colours, floor, walls and materials naturally. Keep existing photo content exactly unchanged, same position and scale. No white band, seam, frame, duplicated furniture, text or watermark. Photorealistic, sharp.";
+  function expandPrompt(userPrompt) {
+    var u = (userPrompt || "").trim();
+    return (EXPAND_DEFAULT_PROMPT + (u ? " " + u : "")).slice(0, 300);
+  }
+  /* White-band guard: overall near-white frac in pad + any contiguous
+     near-white band (row/col >=85% white in pad) thicker than ~2%. */
+  function expandBlankCheck(ai, tw, th, dw, dh, pl, pt) {
+    try {
+      var c = document.createElement("canvas"); c.width = tw; c.height = th;
+      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
+      var d = cx.getImageData(0, 0, tw, th).data;
+      var rowN = [], rowB = [], colN = [], colB = [], x, y, i;
+      for (y = 0; y < th; y++) { rowN.push(0); rowB.push(0); }
+      for (x = 0; x < tw; x++) { colN.push(0); colB.push(0); }
+      var n = 0, blank = 0;
+      for (y = 0; y < th; y += 2) for (x = 0; x < tw; x += 2) {
+        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) continue;
+        i = (y * tw + x) * 4; n++; rowN[y]++; colN[x]++;
+        if (d[i] >= 246 && d[i + 1] >= 246 && d[i + 2] >= 246) { blank++; rowB[y]++; colB[x]++; }
+      }
+      function maxBand(counts, blanks, minRun) {
+        var run = 0, best = 0, k;
+        for (k = 0; k < counts.length; k++) {
+          if (counts[k] >= 8 && blanks[k] / counts[k] >= 0.85) { run += 2; if (run > best) best = run; }
+          else run = 0;
+        }
+        return best >= minRun ? best : 0;
+      }
+      var frac = n ? blank / n : 0;
+      var band = Math.max(maxBand(rowN, rowB, Math.max(10, th * 0.02)),
+                          maxBand(colN, colB, Math.max(10, tw * 0.02)));
+      return { blank: frac > 0.4 || band > 0, frac: frac, band: band };
+    } catch (e) { return { blank: false, frac: 0, band: 0 }; }
+  }
+
   /* Fraction of the expanded (pad) area the model left near-white blank;
      >0.45 means it failed to fill — caller retries once. */
   function expandBlankFrac(ai, tw, th, dw, dh, pl, pt) {
@@ -460,7 +499,7 @@
           musePost({ action: "aiExpand",
             image: canvasB64, refImage: canvasB64,
             mask: mc.toDataURL("image/png").split(",")[1],
-            prompt: prompt, width: tw, height: th, outWidth: outW, outHeight: outH
+            prompt: expandPrompt(prompt), width: tw, height: th, outWidth: outW, outHeight: outH
           }, function (d) {
             if (!d || !d.ok || !d.image) {
               btn.disabled = false;
@@ -471,9 +510,15 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                if (!retried && expandBlankFrac(ai, tw, th, dw, dh, pl, pt) > 0.45) {
+                var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt);
+                if (chk.blank && !retried) {
                   logStep("AI sada band rekhe diyeche — abar try korchi…");
                   attemptExpand(true); return;
+                }
+                if (chk.blank) {
+                  btn.disabled = false;
+                  logStep("⚠ AI sada band dicche, tai result bosai nai. Abar try korun.");
+                  return;
                 }
                 btn.disabled = false;
                 var comp = expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, false);

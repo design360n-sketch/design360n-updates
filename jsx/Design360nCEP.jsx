@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.90";
+var DESIGN360N_VERSION = "2.91";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3473,30 +3473,15 @@ function auraPrepareExpandCanvasExact(padL, padT, padR, padB) {
     try {
         var W = Math.round(doc.width.as("px")), H = Math.round(doc.height.as("px"));
         var newW = W + padL + padR, newH = H + padT + padB;
-        if (newW !== W) {
-            var ax = AnchorPosition.MIDDLECENTER;
-            if (padL > 0 && padR === 0) ax = AnchorPosition.MIDDLERIGHT;
-            else if (padR > 0 && padL === 0) ax = AnchorPosition.MIDDLELEFT;
-            doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(H, "px"), ax);
-            if (padL > 0 && padR > 0 && padL !== padR) {
-                var shiftX = padL - Math.round((padL + padR) / 2);
-                if (shiftX !== 0) for (var i = 0; i < doc.layers.length; i++) {
-                    try { doc.layers[i].translate(UnitValue(shiftX, "px"), UnitValue(0, "px")); } catch (eL) {}
-                }
-            }
-        }
-        if (newH !== H) {
-            var ay = AnchorPosition.MIDDLECENTER;
-            if (padT > 0 && padB === 0) ay = AnchorPosition.BOTTOMCENTER;
-            else if (padB > 0 && padT === 0) ay = AnchorPosition.TOPCENTER;
-            doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(newH, "px"), ay);
-            if (padT > 0 && padB > 0 && padT !== padB) {
-                var shiftY = padT - Math.round((padT + padB) / 2);
-                if (shiftY !== 0) for (var j = 0; j < doc.layers.length; j++) {
-                    try { doc.layers[j].translate(UnitValue(0, "px"), UnitValue(shiftY, "px")); } catch (eL2) {}
-                }
-            }
-        }
+        /* v2.91: two-step anchored grow — first add padL (anchor right),
+           then padR (anchor left); same for top/bottom. Old code grew
+           centred then TRANSLATED every layer, which silently failed on
+           a locked Background layer, leaving art misaligned with the AI
+           hole by the asymmetry offset (white band / offset result). */
+        if (padL > 0) doc.resizeCanvas(UnitValue(W + padL, "px"), UnitValue(H, "px"), AnchorPosition.MIDDLERIGHT);
+        if (padR > 0) doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(H, "px"), AnchorPosition.MIDDLELEFT);
+        if (padT > 0) doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(H + padT, "px"), AnchorPosition.BOTTOMCENTER);
+        if (padB > 0) doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(newH, "px"), AnchorPosition.TOPCENTER);
         return "OK: canvas " + newW + "x" + newH;
     } catch (e) {
         return "Error: Canvas resize failed — " + e.message;
@@ -3529,6 +3514,115 @@ function auraAddTextLayer(text, fontName) {
         return "OK: Muse text layer bosano hoyeche — Type tool diye edit korun.";
     } catch (e) {
         return "Error: Text layer bosano jayni — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e2) {}
+    }
+}
+
+/* v2.91 SELECTION EXPAND export: composite + selection mask.
+   Returns "PATH:<comp>|<mask>|<docW>|<docH>|<selL>|<selT>|<selR>|<selB>"
+   or "NOSEL" when there is no active selection. Mask white = selected
+   area to fill, black = keep. Selection is restored afterwards and all
+   temp layer/channel artifacts are removed. */
+function auraExportSelectionExpand() {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document. Age ekta document khulun.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    var tmpLayer = null, chan = null;
+    try {
+        var sb = null;
+        try { sb = doc.selection.bounds; } catch (eB) { sb = null; }
+        if (!sb) return "NOSEL";
+        var selL = sb[0].as("px"), selT = sb[1].as("px");
+        var selR = sb[2].as("px"), selB = sb[3].as("px");
+        if (selR - selL < 8 || selB - selT < 8) return "NOSEL";
+        var docW = Math.round(doc.width.as("px")), docH = Math.round(doc.height.as("px"));
+        /* save selection so it can be restored after temp-layer work */
+        try { doc.channels.getByName("D360SelTmp").remove(); } catch (eCh0) {}
+        chan = doc.channels.add();
+        chan.name = "D360SelTmp";
+        doc.selection.store(chan);
+        doc.selection.deselect();
+        function exportDup(fileName, maxDim) {
+            var tmpFile = new File(Folder.temp.fsName + "/" + fileName);
+            if (tmpFile.exists) { try { tmpFile.remove(); } catch (e0) {} }
+            var copy = doc.duplicate("Design360n_SEL_TMP", true);
+            var ew = copy.width.as("px"), eh = copy.height.as("px");
+            try {
+                if (ew > maxDim || eh > maxDim) {
+                    var sc = maxDim / Math.max(ew, eh);
+                    ew = Math.round(ew * sc); eh = Math.round(eh * sc);
+                    copy.resizeImage(UnitValue(ew, "px"), UnitValue(eh, "px"), 72, ResampleMethod.BICUBIC);
+                }
+                if (typeof BitsPerChannelType !== "undefined") copy.bitsPerChannel = BitsPerChannelType.EIGHT;
+            } catch (eRs) {}
+            var opt = new PNGSaveOptions(); opt.compression = 4; opt.interlaced = false;
+            copy.saveAs(tmpFile, opt, true, Extension.LOWERCASE);
+            copy.close(SaveOptions.DONOTSAVECHANGES);
+            return tmpFile.fsName;
+        }
+        /* 1) flattened composite (no temp layer yet) */
+        var compPath = exportDup("design360n_sel_comp.png", 1536);
+        /* 2) mask: temp layer black everywhere, white inside selection */
+        tmpLayer = doc.artLayers.add();
+        tmpLayer.name = "Design360n Sel Mask Tmp";
+        var black = new SolidColor(); black.rgb.red = 0; black.rgb.green = 0; black.rgb.blue = 0;
+        var white = new SolidColor(); white.rgb.red = 255; white.rgb.green = 255; white.rgb.blue = 255;
+        doc.selection.selectAll();
+        doc.selection.fill(black, ColorBlendMode.NORMAL, 100, false);
+        doc.selection.load(chan, SelectionType.REPLACE, false);
+        doc.selection.fill(white, ColorBlendMode.NORMAL, 100, false);
+        doc.selection.deselect();
+        var maskPath = exportDup("design360n_sel_mask.png", 1536);
+        /* cleanup + restore user selection */
+        try { tmpLayer.remove(); } catch (eRm) {}
+        tmpLayer = null;
+        try { doc.selection.load(chan, SelectionType.REPLACE, false); } catch (eLd) {}
+        try { chan.remove(); } catch (eCh) {}
+        chan = null;
+        return "PATH:" + compPath + "|" + maskPath + "|" + docW + "|" + docH +
+               "|" + Math.round(selL) + "|" + Math.round(selT) +
+               "|" + Math.round(selR) + "|" + Math.round(selB);
+    } catch (e) {
+        try { if (tmpLayer) tmpLayer.remove(); } catch (e1) {}
+        try { if (chan) { doc.selection.load(chan, SelectionType.REPLACE, false); chan.remove(); } } catch (e2) {}
+        return "Error: Selection export failed — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e3) {}
+    }
+}
+
+/* v2.91: place AI result PNG at an EXACT document rect (x,y,w,h in doc px)
+   as a new top layer. Client adds 1px near-invisible corner alpha so the
+   layer bounds equal the full PNG rect; old bounds-fit-to-canvas stretched
+   one-sided pads (alpha hole touching an edge) and misaligned the result. */
+function auraPlaceAIResultExact(filePath, layerName, x, y, w, h) {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    restoreRGBChannels(doc);
+    try {
+        var f = new File(filePath);
+        if (!f.exists) return "Error: AI output image not found at " + filePath;
+        var desc = new ActionDescriptor();
+        desc.putPath(cTID("null"), f);
+        desc.putEnumerated(cTID("FTcs"), cTID("QCSt"), cTID("Qcsa"));
+        executeAction(cTID("Plc "), desc, DialogModes.NO);
+        var lyr = doc.activeLayer;
+        lyr.name = layerName || "Design360n AI Expand";
+        var b = lyr.bounds;
+        var lw = b[2].as("px") - b[0].as("px"), lh = b[3].as("px") - b[1].as("px");
+        if (lw > 0 && lh > 0) {
+            if (Math.abs(lw - w) > 1 || Math.abs(lh - h) > 1)
+                lyr.resize((w / lw) * 100.0, (h / lh) * 100.0, AnchorPosition.TOPLEFT);
+            b = lyr.bounds;
+            lyr.translate(UnitValue(x - b[0].as("px"), "px"), UnitValue(y - b[1].as("px"), "px"));
+        }
+        return "OK: " + lyr.name + " placed at exact rect " + w + "x" + h + ".";
+    } catch (e) {
+        return "Error: Could not place AI result — " + e.message;
     } finally {
         try { app.preferences.rulerUnits = oldU; } catch (e2) {}
     }

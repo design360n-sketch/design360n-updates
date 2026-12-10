@@ -1,6 +1,6 @@
-/* Design360n v2.90 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.91 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.90";
+  var PANEL_VERSION = "2.91";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1043,6 +1043,69 @@
 
 
 
+
+  /* v2.91: strong default outpaint instruction sent in the prompt field
+     itself, so quality does not depend on the undeployed worker prompt.
+     Worker slices userPrompt to 300 chars: default first, user appended. */
+  var EXPAND_DEFAULT_PROMPT = "Fill ONLY the blank white/selected area, continuing the same scene, light, colours, floor, walls and materials naturally. Keep existing photo content exactly unchanged, same position and scale. No white band, seam, frame, duplicated furniture, text or watermark. Photorealistic, sharp.";
+  function expandPrompt(userPrompt) {
+    var u = (userPrompt || "").trim();
+    var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
+    return p.slice(0, 300);
+  }
+  /* v2.91 white-band guard: scan the FILLED region (pad area when maskData
+     is null, else mask>128) for (a) overall near-white fraction and
+     (b) any contiguous near-white horizontal/vertical BAND (row/col where
+     >=85% of filled pixels are near-white) thicker than ~2% of size.
+     Old guard only checked overall pad fraction >0.45, so a thick white
+     band in one pad (e.g. bottom only) passed and got placed. */
+  function expandBlankCheck(ai, tw, th, dw, dh, pl, pt, maskData) {
+    try {
+      var c = document.createElement("canvas"); c.width = tw; c.height = th;
+      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
+      var d = cx.getImageData(0, 0, tw, th).data;
+      var rowN = [], rowB = [], colN = [], colB = [], x, y, i;
+      for (y = 0; y < th; y++) { rowN.push(0); rowB.push(0); }
+      for (x = 0; x < tw; x++) { colN.push(0); colB.push(0); }
+      var n = 0, blank = 0;
+      for (y = 0; y < th; y += 2) for (x = 0; x < tw; x += 2) {
+        i = (y * tw + x) * 4;
+        var filled = maskData ? (maskData[i] > 128)
+          : !(x >= pl && x < pl + dw && y >= pt && y < pt + dh);
+        if (!filled) continue;
+        n++; rowN[y]++; colN[x]++;
+        if (d[i] >= 246 && d[i + 1] >= 246 && d[i + 2] >= 246) {
+          blank++; rowB[y]++; colB[x]++;
+        }
+      }
+      function maxBand(counts, blanks, minRun) {
+        var run = 0, best = 0, k;
+        for (k = 0; k < counts.length; k++) {
+          if (counts[k] >= 8 && blanks[k] / counts[k] >= 0.85) { run += 2; if (run > best) best = run; }
+          else run = 0;
+        }
+        return best >= minRun ? best : 0;
+      }
+      var frac = n ? blank / n : 0;
+      var band = Math.max(maxBand(rowN, rowB, Math.max(10, th * 0.02)),
+                          maxBand(colN, colB, Math.max(10, tw * 0.02)));
+      return { blank: frac > 0.4 || band > 0, frac: frac, band: band };
+    } catch (e) { return { blank: false, frac: 0, band: 0 }; }
+  }
+  /* 1px near-invisible alpha at corners so Photoshop layer bounds = full
+     PNG rect (bounds-fit placement otherwise stretches one-sided pads). */
+  function expandCornerAlpha(canvas) {
+    try {
+      var cx = canvas.getContext("2d");
+      var id = cx.getImageData(0, 0, canvas.width, canvas.height), d = id.data;
+      var pts = [0, canvas.width - 1, (canvas.height - 1) * canvas.width,
+                 canvas.height * canvas.width - 1];
+      for (var k = 0; k < pts.length; k++) { var i = pts[k] * 4; if (d[i + 3] < 2) d[i + 3] = 2; }
+      cx.putImageData(id, 0, 0);
+    } catch (e) {}
+    return canvas;
+  }
+
   /* Expand composite (SEAM FIX): AI canvas is exactly tw x th with the
      original at (pl,pt) sized dw x dh. Tone-match the expanded area to
      the original edge medians (capped, decaying away from the edge) and
@@ -1181,8 +1244,10 @@
                          dx, dy, cs2[1]-cs2[0]+1, rs[1]-rs[0]+1);
           dx += cs2[1] - cs2[0] + 1; });
         dy += rs[1] - rs[0] + 1; });
+      var contiguous = function (a) { return a.length === a[a.length - 1] - a[0] + 1; };
       return { canvas: oc, left: keepCols[0], top: keepRows[0],
                width: oc.width, height: oc.height, srcW: w, srcH: h,
+               internal: !(contiguous(keepRows) && contiguous(keepCols)),
                removed: (h - keepRows.length) + (w - keepCols.length) };
     } catch (e) { return null; }
   }
@@ -1222,6 +1287,20 @@
           else if (dir === "horiz") { dpl = addPx; dpr = addPx; }
           else if (dir === "vert") { dpt = Math.round(addPx * 2 * 0.65); dpb = addPx * 2 - dpt; }
           var finalW = docW + dpl + dpr, finalH = docH + dpt + dpb;
+          /* v2.91: if the document already contains a blank/transparent
+             edge strip (canvas enlarged Generative-Expand style), the
+             cleaned photo occupies only part of the doc. Map the hole to
+             that effective rect so the AI layer COVERS the blank strip
+             instead of the strip showing white through the hole. If a
+             white band was stitched out from the MIDDLE, mapping is
+             impossible: place a full composite layer over everything. */
+          var effL = 0, effT = 0, effW = docW, effH = docH, fullCover = false;
+          if (cleanedSrc && !cleanedSrc.internal) {
+            effL = Math.round(cleanedSrc.left * docW / cleanedSrc.srcW);
+            effT = Math.round(cleanedSrc.top * docH / cleanedSrc.srcH);
+            effW = Math.round(cleanedSrc.width * docW / cleanedSrc.srcW);
+            effH = Math.round(cleanedSrc.height * docH / cleanedSrc.srcH);
+          } else if (cleanedSrc && cleanedSrc.internal) { fullCover = true; }
           /* SEAM FIX: canvas max-dim exactly 1024 (flux reference = full
              canvas, output = canvas size; old 512px ref + bigger output
              made flux regenerate a shifted scene -> seam/duplicates) */
@@ -1229,8 +1308,10 @@
           var tw = Math.max(256, Math.round(finalW * inScale / 8) * 8);
           var th = Math.max(256, Math.round(finalH * inScale / 8) * 8);
           var kx = tw / finalW, ky = th / finalH;
-          var pl = Math.round(dpl * kx), pt = Math.round(dpt * ky);
-          var dw = tw - Math.round((dpl + dpr) * kx), dh = th - Math.round((dpt + dpb) * ky);
+          var pl = Math.round((dpl + effL) * kx), pt = Math.round((dpt + effT) * ky);
+          var dw = Math.max(8, Math.round(effW * kx)), dh = Math.max(8, Math.round(effH * ky));
+          if (pl + dw > tw) dw = tw - pl;
+          if (pt + dh > th) dh = th - pt;
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
           /* WHITE pad (v2.89): flux fills white with new scene; mirrored
@@ -1244,14 +1325,15 @@
           var inset = 4;
           mctx.fillRect(pl + inset, pt + inset, Math.max(1, dw - inset * 2), Math.max(1, dh - inset * 2));
           var outW = tw, outH = th;
+          var canvasB64 = c.toDataURL("image/jpeg", 0.95).split(",")[1];
+          var maskB64 = mc.toDataURL("image/png").split(",")[1];
           setStatus("Free AI expanding (sharp HD)… 15-45 sec lagte pare");
+          (function attemptExpand(retried) {
           fetch(MUSE_API, {
             method: "POST", headers: { "Content-Type": "text/plain" },
             body: JSON.stringify({ action: "aiExpand",
-              image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
-              refImage: c.toDataURL("image/jpeg", 0.95).split(",")[1],
-              mask: mc.toDataURL("image/png").split(",")[1],
-              prompt: prompt, width: tw, height: th, outWidth: outW, outHeight: outH })
+              image: canvasB64, refImage: canvasB64, mask: maskB64,
+              prompt: expandPrompt(prompt), width: tw, height: th, outWidth: outW, outHeight: outH })
           })
           .then(function (r) { return r.json(); })
           .then(function (data) {
@@ -1262,18 +1344,19 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                /* SEAM FIX composite: tone-matched AI layer with alpha hole
-                   feathered ONLY on expanded edges; no cover-crop, no
-                   contrast/sharpen on AI only (that shifted its tone vs
-                   the original and drew the seam line). Original layers
-                   stay full-res below the hole. */
-                if (expandBlankFrac(ai, tw, th, dw, dh, pl, pt) > 0.45 &&
-                    Date.now() - (window.__d360ExpRetry || 0) > 60000) {
-                  window.__d360ExpRetry = Date.now();
+                /* v2.91 band guard: retry once, then honest error — a
+                   white band is NEVER placed on the canvas. */
+                var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt, null);
+                if (chk.blank && !retried) {
                   setStatus("AI sada band rekhe diyeche — abar try korchi…");
-                  btn.disabled = false; btn.click(); return;
+                  attemptExpand(true); return;
                 }
-                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true);
+                if (chk.blank) {
+                  fail("⚠ AI expand-e sada band asche, tai result bosai nai. Abar try korun, ba Selection Expand use korun (khali jayga select kore).");
+                  return;
+                }
+                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, !fullCover);
+                expandCornerAlpha(comp);
                 var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
                 fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
                 var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -1281,7 +1364,9 @@
                   var s2 = (r2 == null) ? "" : String(r2);
                   if (s2.indexOf("OK") !== 0) { fail(s2 || "Error: Canvas resize failed."); return; }
                   btn.disabled = false;
-                  run('auraPlaceTempAIResult("' + escOut + '", "Design360n Free AI Expand")', "Free AI Expand placed — original full quality-te ache!");
+                  run('auraPlaceAIResultExact("' + escOut + '", "Design360n Free AI Expand", 0, 0, ' +
+                      finalW + ", " + finalH + ")",
+                      "Free AI Expand placed — original full quality-te ache!");
                 });
               } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
             };
@@ -1289,6 +1374,7 @@
             ai.src = "data:" + (data.mimeType || "image/png") + ";base64," + data.image;
           })
           .catch(function (err) { fail("⚠ Network error — AI expand hoyni, blur fill-o deya hoyni. Internet check kore abar try korun. (" + err.message + ")"); });
+          })(false);
         } catch (e) { fail("Error: " + e.message); }
       };
       img.onerror = function () { fail("Error: Exported canvas load failed."); };
@@ -1296,6 +1382,137 @@
       catch (eRd) { fail("Error: Could not read exported canvas: " + eRd.message); }
     });
   });
+
+
+  /* ---- v2.91 SELECTION EXPAND (Generative-Expand style) ----
+     User enlarges canvas (Crop tool) or not, selects the empty/new area
+     (marquee/lasso, may include some existing edge), clicks Selection
+     Expand. JSX exports composite + selection mask; selected area is
+     whitened in the AI input; result is composited ONLY inside the
+     selection (feathered edge) as a NEW layer, original untouched. */
+  function maskAlphaCanvas(maskImg, tw, th, featherPx) {
+    var c = document.createElement("canvas"); c.width = tw; c.height = th;
+    var cx = c.getContext("2d"); cx.imageSmoothingQuality = "high";
+    try { cx.filter = "blur(" + featherPx + "px)"; } catch (eF) {}
+    cx.drawImage(maskImg, 0, 0, tw, th);
+    try { cx.filter = "none"; } catch (eF2) {}
+    var id = cx.getImageData(0, 0, tw, th), d = id.data;
+    for (var i = 0; i < d.length; i += 4) {
+      var lum = Math.max(d[i], d[i + 1], d[i + 2]);
+      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = lum;
+    }
+    cx.putImageData(id, 0, 0);
+    return c;
+  }
+  function runSelectionExpand(btn) {
+    btn.disabled = true;
+    var userPrompt = $("museSelExpPrompt") ? ($("museSelExpPrompt").value || "").trim() : "";
+    function fail(msg) { btn.disabled = false; setStatus(msg, "err"); }
+    setStatus("Selection check korchi…");
+    cs.evalScript("auraExportSelectionExpand()", function (res) {
+      var s = (res == null) ? "" : String(res);
+      if (s.indexOf("NOSEL") === 0) {
+        fail("⚠ Age selection korun: canvas boro kore (Crop tool) khali jayga-ta Marquee/Lasso diye select korun, tarpor Selection Expand chap din.");
+        return;
+      }
+      if (s.indexOf("PATH:") !== 0) { fail(s || "Error: Selection export failed. Document khola ache to?"); return; }
+      var parts = s.substring(5).split("|");
+      var compPath = parts[0].trim(), maskPath = (parts[1] || "").trim();
+      var docW = parseInt(parts[2], 10), docH = parseInt(parts[3], 10);
+      var selL = parseFloat(parts[4]), selT = parseFloat(parts[5]);
+      var selR = parseFloat(parts[6]), selB = parseFloat(parts[7]);
+      if (!docW || !docH || !maskPath) { fail("Error: Selection export incomplete — abar try korun."); return; }
+      var selFrac = ((selR - selL) * (selB - selT)) / (docW * docH);
+      if (selFrac > 0.92) {
+        fail("⚠ Selection pray pura canvas — chhoto area select korun, ba ratio Expand use korun.");
+        return;
+      }
+      var fsMod = null, osMod = null, pathMod = null;
+      try { fsMod = require("fs"); osMod = require("os"); pathMod = require("path"); } catch (eReq) {}
+      if (!fsMod) { fail("Error: CEP Node.js fs module unavailable."); return; }
+      var compImg = new Image(), maskImg = new Image(), loaded = 0;
+      function bothLoaded() {
+        if (++loaded < 2) return;
+        try {
+          var inScale = 1024 / Math.max(docW, docH);
+          var tw = Math.max(256, Math.round(docW * inScale / 8) * 8);
+          var th = Math.max(256, Math.round(docH * inScale / 8) * 8);
+          var feather = Math.max(3, Math.round(Math.min(tw, th) * 0.008));
+          /* AI input: composite with selected area whitened (blank = fill) */
+          var c = document.createElement("canvas"); c.width = tw; c.height = th;
+          var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+          ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tw, th);
+          ctx.drawImage(compImg, 0, 0, tw, th);
+          ctx.drawImage(maskAlphaCanvas(maskImg, tw, th, feather), 0, 0);
+          /* mask for worker + blank guard (white = fill) */
+          var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
+          var mctx = mc.getContext("2d");
+          mctx.fillStyle = "#000000"; mctx.fillRect(0, 0, tw, th);
+          mctx.drawImage(maskImg, 0, 0, tw, th);
+          var maskData = mctx.getImageData(0, 0, tw, th).data;
+          var canvasB64 = c.toDataURL("image/jpeg", 0.95).split(",")[1];
+          var maskB64 = mc.toDataURL("image/png").split(",")[1];
+          setStatus("Selection Expand korche… 15-45 sec lagte pare");
+          (function attemptSel(retried) {
+            fetch(MUSE_API, {
+              method: "POST", headers: { "Content-Type": "text/plain" },
+              body: JSON.stringify({ action: "aiExpand",
+                image: canvasB64, refImage: canvasB64, mask: maskB64,
+                prompt: expandPrompt(userPrompt),
+                width: tw, height: th, outWidth: tw, outHeight: th })
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+              if (!data || !data.ok || !data.image) {
+                fail("⚠ Selection Expand hoyni: " + ((data && data.error) || "AI busy") + " — abar try korun.");
+                return;
+              }
+              var ai = new Image();
+              ai.onload = function () {
+                try {
+                  var chk = expandBlankCheck(ai, tw, th, 0, 0, 0, 0, maskData);
+                  if (chk.blank && !retried) {
+                    setStatus("AI sada band rekhe diyeche — abar try korchi…");
+                    attemptSel(true); return;
+                  }
+                  if (chk.blank) {
+                    fail("⚠ AI sada band dicche, tai result bosai nai. Selection-ta ektu boro kore (image-er edge shoho) abar try korun.");
+                    return;
+                  }
+                  /* result ONLY inside selection, feathered; new layer */
+                  var out = document.createElement("canvas"); out.width = tw; out.height = th;
+                  var octx = out.getContext("2d"); octx.imageSmoothingQuality = "high";
+                  octx.drawImage(ai, 0, 0, tw, th);
+                  octx.globalCompositeOperation = "destination-in";
+                  octx.drawImage(maskAlphaCanvas(maskImg, tw, th, feather), 0, 0);
+                  octx.globalCompositeOperation = "source-over";
+                  expandCornerAlpha(out);
+                  var outPath = pathMod.join(osMod.tmpdir(), "design360n_sel_expand.png");
+                  fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
+                  var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+                  btn.disabled = false;
+                  run('auraPlaceAIResultExact("' + escOut + '", "Design360n Selection Expand", 0, 0, ' +
+                      docW + ", " + docH + ")",
+                      "Selection Expand placed — notun layer-e, original untouched ✓");
+                } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
+              };
+              ai.onerror = function () { fail("⚠ AI result load hoyni — abar try korun."); };
+              ai.src = "data:" + (data.mimeType || "image/png") + ";base64," + data.image;
+            })
+            .catch(function (err) { fail("⚠ Network error — Selection Expand hoyni. Internet check kore abar try korun. (" + err.message + ")"); });
+          })(false);
+        } catch (e) { fail("Error: " + e.message); }
+      }
+      compImg.onload = bothLoaded; maskImg.onload = bothLoaded;
+      compImg.onerror = maskImg.onerror = function () { fail("Error: Exported selection image load failed."); };
+      try {
+        compImg.src = "data:image/png;base64," + fsMod.readFileSync(compPath).toString("base64");
+        maskImg.src = "data:image/png;base64," + fsMod.readFileSync(maskPath).toString("base64");
+      } catch (eRd) { fail("Error: Could not read exported selection: " + eRd.message); }
+    });
+  }
+  if ($("museSelExpRun")) $("museSelExpRun").addEventListener("click", function () { runSelectionExpand(this); });
+  if ($("museSelExpRun2")) $("museSelExpRun2").addEventListener("click", function () { runSelectionExpand(this); });
 
   /* Unsharp-mask convolution (detail pass on AI expanded area) */
   function sharpenCanvas(cv, amount) {
@@ -2070,6 +2287,7 @@
     });
   }, 900);
 
+  if ($("versionLabel")) $("versionLabel").textContent = "Studio Pro \u2022 v" + PANEL_VERSION;
   /* Live JSX version check */
   cs.evalScript("auraVersion()", function (res) {
     var v = (res == null) ? "" : String(res).trim();
