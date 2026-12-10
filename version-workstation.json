@@ -27,7 +27,7 @@
     "client/js/bijoy.js",
     "client/js/muse-bijoy.js"
   ],
-  "notes": "v17.7.45: Update banner compact — boro Update Now button upore, lomba notes Details-e lukano.",
-  "version": "17.7.45",
+  "notes": "v17.7.46: Product/Text exact expand ferot (default ON toggle), generate/upscale place fix.",
+  "version": "17.7.46",
   "releaseDate": "2026-12-10"
 }

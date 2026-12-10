@@ -1,6 +1,6 @@
 {
-  "version": "3.03",
-  "notes": "v3.03: Update banner compact — boro Update Now button upore, lomba notes Details-e lukano. Seamless Muse expand shoho.",
+  "version": "3.04",
+  "notes": "v3.04: Product/Text exact expand ferot (default ON toggle), image generate/upscale place fix (WEBP result PNG convert).",
   "baseUrl": "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/",
   "downloadUrl": "https://github.com/design360n-sketch/design360n-updates/releases/latest",
   "files": [

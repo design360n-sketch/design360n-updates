@@ -268,14 +268,51 @@
     fs.writeFileSync(out, Buffer.from(b64, "base64"));
     return out;
   }
+  /* v17.7.46: bridge results are WEBP bytes — .png name-e likhle
+     Illustrator place fail hoto (generate/upscale "hoina").
+     Sniff mime + true PNG convert kore place. */
+  function museMime(b64) {
+    var h = String(b64 || "").slice(0, 16);
+    if (h.indexOf("UklGR") === 0) return "image/webp";
+    if (h.indexOf("/9j/") === 0) return "image/jpeg";
+    return "image/png";
+  }
+  function museResultPngB64(b64, cb) {
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var c = document.createElement("canvas");
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        c.getContext("2d").drawImage(img, 0, 0);
+        cb(c.toDataURL("image/png").split(",")[1]);
+      } catch (e) { cb(null); }
+    };
+    img.onerror = function () { cb(null); };
+    img.src = "data:" + museMime(b64) + ";base64," + b64;
+  }
+  function expandExact() {
+    try { return localStorage.getItem("design360n_expand_exact") !== "0"; }
+    catch (e) { return true; }
+  }
+  (function () {
+    var box = $("wsExpandExact");
+    if (!box) return;
+    box.checked = expandExact();
+    box.addEventListener("change", function () {
+      try { localStorage.setItem("design360n_expand_exact", box.checked ? "1" : "0"); } catch (e) {}
+    });
+  })();
   function placeMuseImage(b64, name, statusEl, logFn) {
-    var out = writeTempImage(b64, "design360n_muse_image.png");
-    if (!out) { if (statusEl) statusEl.textContent = "Error: CEP Node fs unavailable."; return; }
-    if (!cs) { if (statusEl) statusEl.textContent = "Illustrator connection nai."; return; }
-    if (logFn) logFn("Result artboard-e bosacchi…");
-    cs.evalScript("dmPlaceMuseImage('" + escJSX(out) + "','" + escJSX(name) + "')", function (res) {
-      var msg = String(res || "Image bosano hoyeche ✓");
-      if (logFn) logFn(msg); else if (statusEl) statusEl.textContent = msg;
+    museResultPngB64(b64, function (pngB64) {
+      if (!pngB64) { if (statusEl) statusEl.textContent = "⚠ Image result load hoyni — abar try korun."; return; }
+      var out = writeTempImage(pngB64, "design360n_muse_image.png");
+      if (!out) { if (statusEl) statusEl.textContent = "Error: CEP Node fs unavailable."; return; }
+      if (!cs) { if (statusEl) statusEl.textContent = "Illustrator connection nai."; return; }
+      if (logFn) logFn("Result artboard-e bosacchi…");
+      cs.evalScript("dmPlaceMuseImage('" + escJSX(out) + "','" + escJSX(name) + "')", function (res) {
+        var msg = String(res || "Image bosano hoyeche ✓");
+        if (logFn) logFn(msg); else if (statusEl) statusEl.textContent = msg;
+      });
     });
   }
   /* v17.7.37: expandPrompt + expandBlankCheck were CALLED below but never
@@ -885,7 +922,7 @@
               logStep("⚠ Expand hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.");
               return;
             }
-            logStep("✓ AI result esheche — 4/4 seamless whole result place korchi (original niche thakbe compare-er jonno; product/text thakle check korun)… " + engineNote(d));
+            logStep("✓ AI result esheche — 4/4 " + (expandExact() ? "product/text exact rekhe khali jayga fill place korchi" : "seamless whole result place korchi (product/text redraw hote pare)") + "… " + engineNote(d));
             var varImgs = d.images && d.images.length ? d.images : [d.image];
             varImgs.forEach(function (varB64, vi) {
             var ai = new Image();
@@ -902,7 +939,13 @@
                   return;
                 }
                 btn.disabled = false;
-                var comp = expandWholeCanvas(ai, tw, th);
+                var comp;
+                if (expandExact()) {
+                  var srcCrop = document.createElement("canvas");
+                  srcCrop.width = dw; srcCrop.height = dh;
+                  srcCrop.getContext("2d").drawImage(c, pl, pt, dw, dh, 0, 0, dw, dh);
+                  comp = expandCompositeCanvas(ai, srcCrop, tw, th, dw, dh, pl, pt, false, null);
+                } else comp = expandWholeCanvas(ai, tw, th);
                 var b64 = comp.toDataURL("image/png").split(",")[1];
                 var layerNm = "Generative Expand " + (vi + 1);
                 if (geo.place && cs) {
@@ -918,7 +961,7 @@
               } catch (eC) { btn.disabled = false; if (st) st.textContent = "Error: Result sajate problem — " + eC.message; }
             };
             ai.onerror = function () { btn.disabled = false; logStep("⚠ AI result load hoyni — abar try korun."); };
-            ai.src = "data:image/png;base64," + varB64;
+            ai.src = "data:" + museMime(varB64) + ";base64," + varB64;
             });
           });
           })(false);
@@ -967,7 +1010,7 @@
         } catch (e) { if (st) st.textContent = "Error: Image bosate problem — " + e.message; }
       };
       scene.onerror = function () { if (st) st.textContent = "⚠ Scene load hoyni — abar try korun."; };
-      scene.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
+      scene.src = "data:" + museMime(d.image) + ";base64," + d.image;
     });
   });
 

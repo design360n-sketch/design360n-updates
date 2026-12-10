@@ -6,7 +6,7 @@
  * gate still protects use — without a valid key the panel stays locked.
  * Checks on load, then every 5 minutes. Silent when offline. */
 (function () {
-  var PANEL_VERSION = "17.7.45";
+  var PANEL_VERSION = "17.7.46";
   var UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/version-workstation.json";
   var pendingUpdate = null;
   var $ = function (id) { return document.getElementById(id); };
@@ -34,7 +34,7 @@
   function showUpdateBanner(m) {
     pendingUpdate = m;
     if ($("updVer")) $("updVer").textContent = "v" + m.version;
-    /* v17.7.45: notes compact — short summary, full behind Details */
+    /* v17.7.46: notes compact — short summary, full behind Details */
     var notes = String(m.notes || "");
     if ($("updNotes")) $("updNotes").textContent = notes.length > 150 ? notes.slice(0, 147).replace(/\s+\S*$/, "") + "\u2026" : notes;
     if ($("updNotesFull")) { $("updNotesFull").textContent = notes; $("updNotesFull").style.display = "none"; }

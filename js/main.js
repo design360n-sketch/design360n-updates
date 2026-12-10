@@ -1,6 +1,6 @@
-/* Design360n v3.03 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v3.04 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "3.03";
+  var PANEL_VERSION = "3.04";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -186,7 +186,7 @@
   function showUpdateBanner(manifest) {
     pendingUpdate = manifest;
     if ($("updVer")) $("updVer").textContent = "v" + manifest.version;
-    /* v3.03: notes compact — short summary only, full text behind Details */
+    /* v3.04: notes compact — short summary only, full text behind Details */
     var notes = String(manifest.notes || "");
     var shortNotes = notes.length > 150 ? notes.slice(0, 147).replace(/\s+\S*$/, "") + "…" : notes;
     if ($("updNotes")) $("updNotes").textContent = shortNotes;
@@ -1114,6 +1114,48 @@
     fsMod.writeFileSync(outPath, Buffer.from(b64, "base64"));
     return outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   }
+  /* v3.04: bridge results are WEBP bytes — writing them into a .png
+     file made Photoshop Place fail (generate/upscale "hoina").
+     Sniff real mime + convert to true PNG via canvas before place. */
+  function museMime(b64) {
+    var h = String(b64 || "").slice(0, 16);
+    if (h.indexOf("UklGR") === 0) return "image/webp";
+    if (h.indexOf("/9j/") === 0) return "image/jpeg";
+    return "image/png";
+  }
+  function museResultPngB64(b64, cb) {
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var c = document.createElement("canvas");
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        c.getContext("2d").drawImage(img, 0, 0);
+        cb(c.toDataURL("image/png").split(",")[1]);
+      } catch (e) { cb(null); }
+    };
+    img.onerror = function () { cb(null); };
+    img.src = "data:" + museMime(b64) + ";base64," + b64;
+  }
+  /* v3.04 product/text exact expand toggle, default ON (age thik chilo):
+     ON = original exact, AI shudhu khali jaygay; OFF = whole-AI seamless
+     photo (product/text redraw hote pare). */
+  function expandExact() {
+    try { return localStorage.getItem("design360n_expand_exact") !== "0"; }
+    catch (e) { return true; }
+  }
+  (function () {
+    var boxes = document.querySelectorAll(".expand-exact-check");
+    for (var i = 0; i < boxes.length; i++) (function (box) {
+      box.checked = expandExact();
+      box.addEventListener("change", function () {
+        try { localStorage.setItem("design360n_expand_exact", box.checked ? "1" : "0"); } catch (e) {}
+        for (var k = 0; k < boxes.length; k++) boxes[k].checked = box.checked;
+        setStatus(box.checked
+          ? "Product/Text exact ON — original ekdom thik thakbe, AI shudhu khali jayga fill korbe ✓"
+          : "Product/Text exact OFF — whole-AI seamless photo expand hobe (product/text redraw hote pare).", "ok");
+      });
+    })(boxes[i]);
+  })();
   if ($("museImgGen")) $("museImgGen").addEventListener("click", function () {
     var prompt = ($("museImgPrompt").value || "").trim();
     if (!prompt) { setStatus("Age image prompt likhun.", "err"); return; }
@@ -1124,10 +1166,13 @@
       width: ratioDims[0], height: ratioDims[1] }, function (d) {
       btn.disabled = false;
       if (!d || !d.ok || !d.image) { setStatus("⚠ Image generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
-      try {
-        var escPath = museWriteTempImage(d.image, "design360n_muse_image.png");
-        run('auraPlaceImageLayer("' + escPath + '", "Muse AI Image ' + ratio + '")', "Image layer bosano hoyeche ✓ " + engineNote(d));
-      } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+      museResultPngB64(d.image, function (pngB64) {
+        if (!pngB64) { setStatus("⚠ Image result load hoyni — abar try korun.", "err"); return; }
+        try {
+          var escPath = museWriteTempImage(pngB64, "design360n_muse_image.png");
+          run('auraPlaceImageLayer("' + escPath + '", "Muse AI Image ' + ratio + '")', "Image layer bosano hoyeche ✓ " + engineNote(d));
+        } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+      });
     });
   });
 
@@ -1278,7 +1323,7 @@
         } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
       };
       scene.onerror = function () { setStatus("⚠ Scene load hoyni — abar try korun.", "err"); };
-      scene.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
+      scene.src = "data:" + museMime(d.image) + ";base64," + d.image;
     });
   });
   if ($("museExpRun")) $("museExpRun").addEventListener("click", function () {
@@ -1797,7 +1842,13 @@
                   var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt, null);
                   if (chk.blank) blankSeen = true;
                   else {
-                    var comp = expandWholeCanvas(ai, tw, th);
+                    var comp;
+                    if (expandExact()) {
+                      var srcCrop = document.createElement("canvas");
+                      srcCrop.width = dw; srcCrop.height = dh;
+                      srcCrop.getContext("2d").drawImage(c, pl, pt, dw, dh, 0, 0, dw, dh);
+                      comp = expandCompositeCanvas(ai, srcCrop, tw, th, dw, dh, pl, pt, false, holeRects);
+                    } else comp = expandWholeCanvas(ai, tw, th);
                     expandCornerAlpha(comp, c);
                     var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand_" + vi + ".png");
                     fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
@@ -1818,12 +1869,14 @@
                   paths.forEach(function (escOut, i2) {
                     run('auraPlaceAIResultExact("' + escOut + '", "Generative Expand ' + (i2 + 1) + '", 0, 0, ' +
                         finalW + ", " + finalH + ", " + (i2 === 0 ? "true" : "false") + ")",
-                        "Expand placed ✓ seamless AI result (original layer niche ache compare-er jonno; product/text thakle check korun, AI redraw korte pare) " + engineNote(data) + (paths.length > 1 ? " 2 variation layer-e ache — eye icon diye toggle kore pochondo korun." : ""));
+                        (expandExact()
+                          ? "Expand placed ✓ product/text/image ekdom exact, AI shudhu khali jayga fill koreche "
+                          : "Expand placed ✓ seamless whole-AI result (product/text redraw hote pare) ") + engineNote(data) + (paths.length > 1 ? " 2 variation layer-e ache — eye icon diye toggle kore pochondo korun." : ""));
                   });
                 });
               };
               ai.onerror = function () { if (--pending === 0 && !paths.filter(Boolean).length) fail("⚠ AI result load hoyni — abar try korun."); };
-              ai.src = "data:image/png;base64," + imgB64;
+              ai.src = "data:" + museMime(imgB64) + ";base64," + imgB64;
             });
           });
           })(false);
@@ -2099,7 +2152,7 @@
                   });
                 };
                 ai.onerror = function () { if (--pending === 0 && !paths.filter(Boolean).length) fail("⚠ AI result load hoyni — abar try korun."); };
-                ai.src = "data:image/png;base64," + imgB64;
+                ai.src = "data:" + museMime(imgB64) + ";base64," + imgB64;
               });
             });
           })(false);
@@ -2239,7 +2292,7 @@
         origImg.onload = geminiComposite; aiImg.onload = geminiComposite;
         origImg.onerror = aiImg.onerror = function () { setStatus("⚠ Muse result load hoyni — abar try korun.", "err"); };
         origImg.src = "data:image/png;base64," + b64;
-        aiImg.src = "data:image/png;base64," + outB64;
+        aiImg.src = "data:" + museMime(outB64) + ";base64," + outB64;
       });
       };
       tmpImg.onerror = function () { setStatus("Error: Canvas image load failed.", "err"); };
@@ -2984,15 +3037,18 @@
             setStatus("⚠ Muse upscale hoyni: " + ((data && data.error) || "AI busy") + " (Offline Pro Upscale-o ache)", "err");
             return;
           }
-          var outPath = tmpPath.replace(/\.png$/i, "_ai_upscaled.png");
-          fsMod.writeFileSync(outPath, Buffer.from(data.image, "base64"));
-          var escPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-          setStatus("Step 3/3: Placing Muse-upscaled photo & scaling " + scaleVal + "x…");
-          cs.evalScript('auraPlaceTempAIResult("' + escPath + '", "Muse AI Upscaled")', function (pRes) {
-            if (String(pRes || "").indexOf("Error:") === 0) { setStatus(pRes, "err"); return; }
-            cs.evalScript("auraUpscalePro(" + o + ")", function (upRes) {
-              setStatus((upRes || "Muse Upscale complete!") + " " + engineNote(data),
-                String(upRes || "").indexOf("Error:") === 0 ? "err" : "ok");
+          museResultPngB64(data.image, function (pngB64) {
+            if (!pngB64) { setStatus("⚠ Upscale result load hoyni — abar try korun.", "err"); return; }
+            var outPath = tmpPath.replace(/\.png$/i, "_ai_upscaled.png");
+            fsMod.writeFileSync(outPath, Buffer.from(pngB64, "base64"));
+            var escPath = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+            setStatus("Step 3/3: Placing Muse-upscaled photo & scaling " + scaleVal + "x…");
+            cs.evalScript('auraPlaceTempAIResult("' + escPath + '", "Muse AI Upscaled")', function (pRes) {
+              if (String(pRes || "").indexOf("Error:") === 0) { setStatus(pRes, "err"); return; }
+              cs.evalScript("auraUpscalePro(" + o + ")", function (upRes) {
+                setStatus((upRes || "Muse Upscale complete!") + " " + engineNote(data),
+                  String(upRes || "").indexOf("Error:") === 0 ? "err" : "ok");
+              });
             });
           });
         });
