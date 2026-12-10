@@ -1,6 +1,6 @@
-/* Design360n v3.02 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v3.03 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "3.02";
+  var PANEL_VERSION = "3.03";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -186,7 +186,15 @@
   function showUpdateBanner(manifest) {
     pendingUpdate = manifest;
     if ($("updVer")) $("updVer").textContent = "v" + manifest.version;
-    if ($("updNotes")) $("updNotes").textContent = manifest.notes ? (" — " + manifest.notes) : "";
+    /* v3.03: notes compact — short summary only, full text behind Details */
+    var notes = String(manifest.notes || "");
+    var shortNotes = notes.length > 150 ? notes.slice(0, 147).replace(/\s+\S*$/, "") + "…" : notes;
+    if ($("updNotes")) $("updNotes").textContent = shortNotes;
+    if ($("updNotesFull")) { $("updNotesFull").textContent = notes; $("updNotesFull").style.display = "none"; }
+    if ($("updDetailsBtn")) {
+      $("updDetailsBtn").style.display = notes.length > 150 ? "" : "none";
+      $("updDetailsBtn").textContent = "Details ▾";
+    }
     if ($("updBanner")) $("updBanner").style.display = "flex";
     setStatus("Update available: v" + manifest.version + " — click Update Now.", "ok");
   }
@@ -251,12 +259,18 @@
         setTimeout(function () { window.location.reload(); }, 900);
       }
     }).catch(function (err) {
-      if (btn) { btn.disabled = false; btn.textContent = "Update Now"; }
+      if (btn) { btn.disabled = false; btn.textContent = "⬆ Update Now"; }
       setStatus("Update failed: " + err.message, "err");
     });
   }
   if ($("updNowBtn")) $("updNowBtn").addEventListener("click", applyUpdate);
   if ($("updDismissBtn")) $("updDismissBtn").addEventListener("click", hideUpdateBanner);
+  if ($("updDetailsBtn")) $("updDetailsBtn").addEventListener("click", function () {
+    var f = $("updNotesFull"); if (!f) return;
+    var open = f.style.display !== "none";
+    f.style.display = open ? "none" : "";
+    $("updDetailsBtn").textContent = open ? "Details ▾" : "Details ▴";
+  });
   if ($("updCheckBtn")) $("updCheckBtn").addEventListener("click", function () { checkForUpdates(true); });
   /* Auto-check instantly when the panel loads, then re-check every 5 minutes
      while the panel stays open — no reload needed to see a new version. */

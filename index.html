@@ -27,15 +27,18 @@
       <div class="logo"><svg width="30" height="30" viewBox="1.5 1.5 21 21" fill="none" stroke="#041016" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.5 L21.5 7.8 L12 13 L2.5 7.8 Z" fill="#FFFFFF" stroke="#041016"/><path d="M2.5 7.8 L12 13 L12 21.5 L2.5 16.2 Z" fill="#2ED3A3" stroke="#041016"/><path d="M21.5 7.8 L12 13 L12 21.5 L21.5 16.2 Z" fill="#0B3D3F" stroke="#041016"/></svg></div>
       <div>
         <div class="name">Design360n</div>
-        <div class="sub" id="versionLabel">Studio Pro • v3.02</div>
+        <div class="sub" id="versionLabel">Studio Pro • v3.03</div>
       </div>
       <button type="button" class="license-chip" id="licChip" title="Click to manage or deactivate license"><span class="dot"></span> <span id="licChipText">Locked</span></button>Free • Active</span>
     </header>
 
     <!-- AUTO-UPDATE BANNER (v2.75) -->
     <div id="updBanner" class="upd-banner" style="display:none;">
-      <div class="upd-text"><strong>Update Available: <span id="updVer"></span></strong><span id="updNotes"></span></div>
-      <div class="upd-actions"><button id="updNowBtn" class="primary upd-btn" type="button">Update Now</button><button id="updDismissBtn" class="secondary upd-btn" type="button">Later</button></div>
+      <div class="upd-head"><strong>⬆ Update Available: <span id="updVer"></span></strong><button id="updDismissBtn" class="upd-later" type="button">Later</button></div>
+      <button id="updNowBtn" class="primary upd-now" type="button">⬆ Update Now</button>
+      <div class="upd-notes" id="updNotes"></div>
+      <button id="updDetailsBtn" class="upd-details-btn" type="button" style="display:none;">Details ▾</button>
+      <div class="upd-notes-full" id="updNotesFull" style="display:none;"></div>
     </div>
 
     <!-- HOME -->
@@ -895,7 +898,7 @@
       </div>
     </main>
 
-    <footer class="status" id="status">Loading Design360n v3.02…</footer>
+    <footer class="status" id="status">Loading Design360n v3.03…</footer>
   </div>
   <script src="js/CSInterface.js"></script>
   <script src="js/textfx120.js"></script>

@@ -6,7 +6,7 @@
  * gate still protects use — without a valid key the panel stays locked.
  * Checks on load, then every 5 minutes. Silent when offline. */
 (function () {
-  var PANEL_VERSION = "17.7.44";
+  var PANEL_VERSION = "17.7.45";
   var UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/version-workstation.json";
   var pendingUpdate = null;
   var $ = function (id) { return document.getElementById(id); };
@@ -26,11 +26,22 @@
       return p.replace(/\/client\/index\.html$/i, "");
     } catch (e) { return ""; }
   }
-  function setNotes(t) { if ($("updNotes")) $("updNotes").textContent = t; }
+  function setNotes(t) {
+    if ($("updNotes")) $("updNotes").textContent = t;
+    if ($("updDetailsBtn")) $("updDetailsBtn").style.display = "none";
+    if ($("updNotesFull")) $("updNotesFull").style.display = "none";
+  }
   function showUpdateBanner(m) {
     pendingUpdate = m;
     if ($("updVer")) $("updVer").textContent = "v" + m.version;
-    setNotes(m.notes ? (" \u2014  " + m.notes) : "");
+    /* v17.7.45: notes compact — short summary, full behind Details */
+    var notes = String(m.notes || "");
+    if ($("updNotes")) $("updNotes").textContent = notes.length > 150 ? notes.slice(0, 147).replace(/\s+\S*$/, "") + "\u2026" : notes;
+    if ($("updNotesFull")) { $("updNotesFull").textContent = notes; $("updNotesFull").style.display = "none"; }
+    if ($("updDetailsBtn")) {
+      $("updDetailsBtn").style.display = notes.length > 150 ? "" : "none";
+      $("updDetailsBtn").textContent = "Details \u25be";
+    }
     var b = $("updBanner");
     if (b) b.style.display = "flex";
   }
@@ -61,7 +72,7 @@
     if (!m) return;
     var btn = $("updNowBtn");
     if (btn) { btn.disabled = true; btn.textContent = "Updating\u2026"; }
-    setNotes(" \u2014  Downloading update v" + m.version + "\u2026");
+    setNotes("Downloading update v" + m.version + "\u2026");
     var base = String(m.baseUrl || "");
     if (base && base.charAt(base.length - 1) !== "/") base += "/";
     var files = m.files || [];
@@ -96,12 +107,18 @@
         setTimeout(function () { window.location.reload(); }, 900);
       }
     }).catch(function (err) {
-      if (btn) { btn.disabled = false; btn.textContent = "Update Now"; }
-      setNotes(" \u2014  Update failed: " + err.message);
+      if (btn) { btn.disabled = false; btn.textContent = "\u2b06 Update Now"; }
+      setNotes("Update failed: " + err.message);
     });
   }
   if ($("updNowBtn")) $("updNowBtn").addEventListener("click", applyUpdate);
   if ($("updDismissBtn")) $("updDismissBtn").addEventListener("click", hideUpdateBanner);
+  if ($("updDetailsBtn")) $("updDetailsBtn").addEventListener("click", function () {
+    var f = $("updNotesFull"); if (!f) return;
+    var open = f.style.display !== "none";
+    f.style.display = open ? "none" : "";
+    $("updDetailsBtn").textContent = open ? "Details \u25be" : "Details \u25b4";
+  });
   if ($("updCheckBtn")) $("updCheckBtn").addEventListener("click", function () { try { checkForUpdates(true); } catch (e) {} });
   try { checkForUpdates(); } catch (e) {}
   setInterval(function () { try { checkForUpdates(); } catch (e2) {} }, 60000);
