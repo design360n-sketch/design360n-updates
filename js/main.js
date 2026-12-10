@@ -1,6 +1,6 @@
-/* Design360n v2.84 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.85 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.84";
+  var PANEL_VERSION = "2.85";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -933,6 +933,50 @@
     if (!museLastReply) { setStatus("Age Muse-er reply nin, tarpor text layer-e bosan.", "err"); return; }
     var esc = museLastReply.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\r");
     run('auraAddTextLayer("' + esc + '")', "Muse text layer added!");
+  });
+
+  /* ---- Muse Image generate + Expand (free cloud AI, various ratios) ---- */
+  function museWriteTempImage(b64, name) {
+    var fsMod = require("fs"), osMod = require("os"), pathMod = require("path");
+    var outPath = pathMod.join(osMod.tmpdir(), name);
+    fsMod.writeFileSync(outPath, Buffer.from(b64, "base64"));
+    return outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  }
+  if ($("museImgGen")) $("museImgGen").addEventListener("click", function () {
+    var prompt = ($("museImgPrompt").value || "").trim();
+    if (!prompt) { setStatus("Age image prompt likhun.", "err"); return; }
+    var ratio = $("museImgRatio").value, btn = $("museImgGen");
+    btn.disabled = true; setStatus("Muse image generate korche (" + ratio + ")… 15-45 sec lagte pare");
+    musePost({ action: "aiImage", prompt: prompt, ratio: ratio }, function (d) {
+      btn.disabled = false;
+      if (!d || !d.ok || !d.image) { setStatus("⚠ Image generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
+      try {
+        var escPath = museWriteTempImage(d.image, "design360n_muse_image.png");
+        run('auraPlaceImageLayer("' + escPath + '", "Muse AI Image ' + ratio + '")', "Muse image layer bosano hoyeche ✓");
+      } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+    });
+  });
+  if ($("museExpRun")) $("museExpRun").addEventListener("click", function () {
+    var ratio = $("museExpRatio").value, btn = $("museExpRun");
+    var parts = ratio.split(":"), rw = parseFloat(parts[0]), rh = parseFloat(parts[1]);
+    btn.disabled = true; setStatus("Document size check korchi…");
+    cs.evalScript("auraDocSize()", function (res) {
+      var s = (res == null) ? "" : String(res);
+      var m = s.match(/^(\d+)\|(\d+)$/);
+      if (!m) { btn.disabled = false; setStatus(s || "Error: Photoshop-e document khola ache to?", "err"); return; }
+      var docW = parseInt(m[1], 10), docH = parseInt(m[2], 10);
+      var cur = docW / docH, target = rw / rh, dir, addPx;
+      if (Math.abs(cur - target) < 0.01) { btn.disabled = false; setStatus("Document already " + ratio + " ratio-te ache — onno ratio select korun.", "err"); return; }
+      if (target > cur) { dir = "horiz"; addPx = Math.max(20, Math.round((docH * target - docW) / 2)); }
+      else { dir = "vert"; addPx = Math.max(20, Math.round((docW / target - docH) / 2)); }
+      /* reuse existing Free AI Expand flow with computed direction/pads */
+      if ($("expandDir")) $("expandDir").value = dir;
+      if ($("expAddPx")) $("expAddPx").value = addPx;
+      if ($("genPrompt")) $("genPrompt").value = ($("museExpPrompt").value || "").trim();
+      btn.disabled = false;
+      if ($("runFreeAIExpand")) { setStatus("Muse expand shuru (" + ratio + ")…"); $("runFreeAIExpand").click(); }
+      else setStatus("Error: Expand button pawa jayni — panel reload korun.", "err");
+    });
   });
 
   /* ---- Free AI Expand (Cloudflare Workers AI inpainting via design360n-api, no key/billing) ---- */

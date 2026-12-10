@@ -27,7 +27,7 @@
       <div class="logo"><svg width="30" height="30" viewBox="1.5 1.5 21 21" fill="none" stroke="#041016" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.5 L21.5 7.8 L12 13 L2.5 7.8 Z" fill="#FFFFFF" stroke="#041016"/><path d="M2.5 7.8 L12 13 L12 21.5 L2.5 16.2 Z" fill="#2ED3A3" stroke="#041016"/><path d="M21.5 7.8 L12 13 L12 21.5 L21.5 16.2 Z" fill="#0B3D3F" stroke="#041016"/></svg></div>
       <div>
         <div class="name">Design360n</div>
-        <div class="sub" id="versionLabel">Studio Pro • v2.84</div>
+        <div class="sub" id="versionLabel">Studio Pro • v2.85</div>
       </div>
       <button type="button" class="license-chip" id="licChip" title="Click to manage or deactivate license"><span class="dot"></span> <span id="licChipText">Locked</span></button>Free • Active</span>
     </header>
@@ -52,7 +52,7 @@
         <section class="cards">
           <button class="card" data-open="muse">
           <span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg></span>
-          <span class="card-text"><span class="card-name">Muse AI <em>NEW</em></span><span class="card-desc">Photoshop-er vitorei AI chat — caption, poster text, bio likhun, text layer-e bosan.</span></span>
+          <span class="card-text"><span class="card-name">Muse AI <em>NEW</em></span><span class="card-desc">Photoshop-er vitorei AI chat — caption, poster text, bio, image generate + expand korun.</span></span>
           <span class="card-arrow">›</span>
         </button>
           <button class="card" data-open="bijoy">
@@ -175,7 +175,7 @@
     <!-- MUSE AI -->
     <main class="scroll toolview" id="view-muse">
       <button class="back" data-back>‹ Home</button>
-      <div class="tool-head"><span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg></span><div><div class="tool-name">Muse AI</div><div class="tool-sub">AI chat + writer — free, no API key</div></div></div>
+      <div class="tool-head"><span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg></span><div><div class="tool-name">Muse AI</div><div class="tool-sub">AI chat + writer + image generate/expand — free, no API key</div></div></div>
       <div class="muse-quick">
         <button type="button" class="secondary muse-q" data-muse-type="caption">✍️ Write caption</button>
         <button type="button" class="secondary muse-q" data-muse-type="expand">⤢ Expand prompt</button>
@@ -193,6 +193,24 @@
         <button id="museToLayer" class="secondary">T Add as text layer</button>
       </div>
       <p class="hint small">Quick button-e click kore topic likhe Send korun, ba sorasori chat korun. Last reply text layer hisebe canvas-e bosano jabe (editable).</p>
+      <div class="muse-img-box">
+        <div class="tool-name" style="font-size:14px;">🖼 Muse Image — new image generate</div>
+        <textarea id="museImgPrompt" rows="2" placeholder="Image prompt likhun — jemon: Eid food poster background, biryani plate, warm light"></textarea>
+        <div class="row2">
+          <select id="museImgRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
+          <button id="museImgGen" class="primary">Generate Image</button>
+        </div>
+        <p class="hint small">Generate hole image notun layer hisebe canvas-e bosbe (ratio onujayi size).</p>
+      </div>
+      <div class="muse-img-box">
+        <div class="tool-name" style="font-size:14px;">⤢ Muse Expand — current image expand</div>
+        <textarea id="museExpPrompt" rows="2" placeholder="Optional: ki diye expand hobe — jemon: more sky and green field"></textarea>
+        <div class="row2">
+          <select id="museExpRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
+          <button id="museExpRun" class="primary">Expand Image</button>
+        </div>
+        <p class="hint small">Khola document-er image select kora ratio-te expand hobe, original full quality-te thakbe.</p>
+      </div>
     </main>
 
     <!-- BANGLA BIJOY CONVERTER -->
@@ -617,7 +635,7 @@
         <option value="vert">Top + Bottom (Taller)</option>
       </select>
       <label class="lbl">Custom Expand (+px, 0 = auto Aspect Ratio) <span id="v-expadd">200</span> px</label>
-      <input id="expAddPx" type="range" min="0" max="1000" step="20" value="200">
+      <input id="expAddPx" type="range" min="0" max="4000" step="20" value="200">
       <label class="lbl">Target Social Size (when Custom +px = 0)</label>
       <select id="expandSize"></select>
       <label class="lbl">Blur / Softness <span id="v-blur">40</span> px</label>
@@ -821,7 +839,7 @@
       </div>
     </main>
 
-    <footer class="status" id="status">Loading Design360n v2.84…</footer>
+    <footer class="status" id="status">Loading Design360n v2.85…</footer>
   </div>
   <script src="js/CSInterface.js"></script>
   <script src="js/textfx120.js"></script>

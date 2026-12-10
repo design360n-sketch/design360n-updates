@@ -5218,3 +5218,69 @@ function dmAddMuseTextAI(text, fontName) {
         return "Error: Text bosano jayni — " + err.message;
     }
 }
+
+/* Muse Image (v17.7.29): place generated/expanded image on active
+   artboard (fit 92%, centred, never stretched) + export selected
+   image (or active artboard) as PNG for AI expand. */
+function dmPlaceMuseImage(filePath, name) {
+    try {
+        if (!app.documents.length) return "Error: No open document. Age ekta document khulun.";
+        var doc = app.activeDocument;
+        var f = new File(String(filePath));
+        if (!f.exists) return "Error: Image file not found.";
+        var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+        var abW = Math.abs(ab[2] - ab[0]), abH = Math.abs(ab[3] - ab[1]);
+        var placed = doc.placedItems.add();
+        placed.file = f;
+        placed.name = name || "Muse AI Image";
+        var sc = Math.min((abW * 0.92) / placed.width, (abH * 0.92) / placed.height);
+        if (sc > 0 && Math.abs(sc - 1) > 0.01) placed.resize(sc * 100, sc * 100);
+        placed.position = [(ab[0] + ab[2]) / 2 - placed.width / 2,
+                           (ab[1] + ab[3]) / 2 + placed.height / 2];
+        doc.selection = null;
+        placed.selected = true;
+        return "OK: Muse image artboard-e bosano hoyeche ✓";
+    } catch (err) {
+        return "Error: Image bosano jayni — " + err.message;
+    }
+}
+function dmExportMuseSource() {
+    try {
+        if (!app.documents.length) return "Error: No open document. Age ekta document khulun.";
+        var doc = app.activeDocument;
+        var tmpFile = new File(Folder.temp.fsName + "/design360n_muse_expand_in.png");
+        if (tmpFile.exists) { try { tmpFile.remove(); } catch (e0) {} }
+        var sel = doc.selection;
+        var opts = new ExportOptionsPNG24();
+        opts.transparency = false;
+        opts.antiAliasing = true;
+        if (sel && sel.length > 0) {
+            /* export selection only: copy to temp doc sized to its bounds */
+            var x0 = 1e9, y0 = -1e9, x1 = -1e9, y1 = 1e9, i, b;
+            for (i = 0; i < sel.length; i++) {
+                b = sel[i].geometricBounds;
+                if (b[0] < x0) x0 = b[0]; if (b[1] > y0) y0 = b[1];
+                if (b[2] > x1) x1 = b[2]; if (b[3] < y1) y1 = b[3];
+            }
+            var w = Math.max(10, x1 - x0), h = Math.max(10, y0 - y1);
+            var tmp = app.documents.add(DocumentColorSpace.RGB, w, h);
+            for (i = 0; i < sel.length; i++) {
+                var dup = sel[i].duplicate(tmp, ElementPlacement.PLACEATEND);
+                dup.position = [dup.position[0] - x0, dup.position[1] - (y0 - h)];
+            }
+            opts.artBoardClipping = true;
+            tmp.exportFile(tmpFile, ExportType.PNG24, opts);
+            tmp.close(SaveOptions.DONOTSAVECHANGES);
+            app.activeDocument = doc;
+            return "PATH:" + tmpFile.fsName + "|" + Math.round(w) + "|" + Math.round(h) + "|selection";
+        }
+        /* no selection: export active artboard */
+        var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+        opts.artBoardClipping = true;
+        doc.exportFile(tmpFile, ExportType.PNG24, opts);
+        return "PATH:" + tmpFile.fsName + "|" + Math.round(Math.abs(ab[2] - ab[0])) +
+               "|" + Math.round(Math.abs(ab[3] - ab[1])) + "|artboard";
+    } catch (err) {
+        return "Error: Image export hoyni — " + err.message;
+    }
+}

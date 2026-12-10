@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.84";
+var DESIGN360N_VERSION = "2.85";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3733,5 +3733,45 @@ function auraUpscalePro(o) {
         restoreRGBChannels(doc);
         try { app.preferences.rulerUnits = oldU; } catch (e2) {}
         try { app.displayDialogs = oldDlg; } catch (e3) {}
+    }
+}
+
+/* Muse Image (v2.85): document size + place generated image as layer,
+   fit inside canvas (contain, centred, never stretched). */
+function auraDocSize() {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document. Age ekta document khulun.";
+    return Math.round(doc.width.as("px")) + "|" + Math.round(doc.height.as("px"));
+}
+function auraPlaceImageLayer(filePath, layerName) {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document. Age ekta document khulun.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    try {
+        var f = new File(filePath);
+        if (!f.exists) return "Error: Image file not found at " + filePath;
+        var desc = new ActionDescriptor();
+        desc.putPath(cTID("null"), f);
+        desc.putEnumerated(cTID("FTcs"), cTID("QCSt"), cTID("Qcsa"));
+        executeAction(cTID("Plc "), desc, DialogModes.NO);
+        var lyr = doc.activeLayer;
+        lyr.name = layerName || "Muse AI Image";
+        var W = doc.width.as("px"), H = doc.height.as("px");
+        var b = lyr.bounds;
+        var lw = b[2].as("px") - b[0].as("px"), lh = b[3].as("px") - b[1].as("px");
+        if (lw > 0 && lh > 0) {
+            var sc = Math.min(W / lw, H / lh);
+            if (Math.abs(sc - 1) > 0.01) lyr.resize(sc * 100.0, sc * 100.0, AnchorPosition.MIDDLECENTER);
+            b = lyr.bounds;
+            var nw = b[2].as("px") - b[0].as("px"), nh = b[3].as("px") - b[1].as("px");
+            lyr.translate(UnitValue((W - nw) / 2 - b[0].as("px"), "px"),
+                          UnitValue((H - nh) / 2 - b[1].as("px"), "px"));
+        }
+        return "OK: Muse image layer bosano hoyeche ✓";
+    } catch (e) {
+        return "Error: Image bosano jayni — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e2) {}
     }
 }

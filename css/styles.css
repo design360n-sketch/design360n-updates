@@ -422,3 +422,7 @@ input[type="range"]::-webkit-slider-thumb {
 .muse-msg.me { align-self: flex-end; background: rgba(46,211,163,.14); border: 1px solid rgba(46,211,163,.35); color: #e6fff5; border-bottom-right-radius: 4px; }
 .muse-msg.err { background: rgba(244,63,94,.13); border-color: rgba(244,63,94,.4); color: #ffe4e6; }
 #museInput { width: 100%; resize: vertical; margin-bottom: 8px; }
+
+/* Muse Image generate/expand (v2.85) */
+.muse-img-box { margin-top: 14px; padding: 11px; border: 1px solid rgba(217,119,87,.35); border-radius: 12px; background: rgba(217,119,87,.07); }
+.muse-img-box textarea, .muse-img-box select { width: 100%; resize: vertical; margin: 7px 0 4px; }
