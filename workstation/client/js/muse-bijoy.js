@@ -384,14 +384,19 @@
 
 
 
-  /* Expand composite (PRODUCT/TEXT EXACT, v2.92/v17.7.36): AI layer alpha
-     is ZERO over the original rect (plus a 3px guard into the pad, so a
-     1-2px placement/resize shift can never put AI pixels over product or
-     text). Feather ramps ONLY on the AI/pad side of the boundary, never
-     into original pixels. Tone-match touches pad pixels only. holeOnly:
-     AI layer with alpha hole, original layer/object below untouched.
-     holeRects (optional): array of [x,y,w,h] original-content rects in
-     canvas coords (stitched white-band case); alpha zero inside all. */
+  /* Expand composite v3.00 SEAM FIX (verified expand-debug10 on Noyon's
+     14:23 bridge job): raw Muse result was seamless full-frame, but the
+     old composite drew the seam — (1) AI scene shifted ~20px vs original
+     (geometry/tone redraw), (2) 2px white JPEG fringe inside the original
+     rect edge was kept exact = white seam line, (3) guard+feather blended
+     edge-extended colour = vertical streak band.
+     Fix: (a) alignment search (SAD on original interior, shift AI to
+     match original geometry), (b) hole inset ~3px on pad sides so fringe
+     is covered by AI, original interior stays pixel-exact, (c) per-row /
+     per-column boundary tone offset (smoothed diff original-edge minus
+     AI-edge, clamped, exp decay ~120px into fill only) — fill meets the
+     original edge colour exactly at the join and relaxes to AI tone
+     away from it. No edge-extend streak, no AI over product/text. */
   function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly, holeRects) {
     var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
     var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
@@ -402,78 +407,123 @@
       var A = cx.getImageData(0, 0, tw, th);
       var O = oc.getContext("2d").getImageData(0, 0, dw, dh);
       var a = A.data, o = O.data;
-      function medianBand(data, w, x0, y0, x1, y1) {
-        var hist = [[], [], []], c, i, x, y, n = 0;
-        for (c = 0; c < 3; c++) { hist[c] = new Array(256); for (i = 0; i < 256; i++) hist[c][i] = 0; }
-        for (y = y0; y < y1; y += 2) for (x = x0; x < x1; x += 2) {
-          i = (y * w + x) * 4; for (c = 0; c < 3; c++) hist[c][data[i + c]]++; n++;
-        }
-        var med = [0, 0, 0];
-        for (c = 0; c < 3; c++) { var acc = 0;
-          for (i = 0; i < 256; i++) { acc += hist[c][i]; if (acc >= n / 2) { med[c] = i; break; } } }
-        return med;
-      }
-      function toneDiff(om, am) { var d = [0, 0, 0], c;
-        for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
       var sc = Math.max(tw, th) / 1024;
-      var b = Math.round(20 * sc), x, y, i, c, d, wgt;
-      /* tone-match: pad pixels ONLY (y<pt, y>=pt+dh, x<pl, x>=pl+dw) */
-      if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
-                                 medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
-        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / (80 * sc));
-          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      if (pt + dh < th) { d = toneDiff(medianBand(o, dw, 0, Math.max(0, dh - b), dw, dh),
-                                 medianBand(a, tw, 0, pt + dh, tw, Math.min(th, pt + dh + b)));
-        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / (80 * sc));
-          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      if (pl > 0) { d = toneDiff(medianBand(o, dw, 0, 0, Math.min(b, dw), dh),
-                                 medianBand(a, tw, Math.max(0, pl - b), pt, pl, pt + dh));
-        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / (80 * sc));
-          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      if (pl + dw < tw) { d = toneDiff(medianBand(o, dw, Math.max(0, dw - b), 0, dw, dh),
-                                 medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
-        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / (80 * sc));
-          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
-      var guard = Math.max(8, Math.round(10 * sc)), f = Math.max(10, Math.round(14 * sc));
-      function distToRects(x, y) {
-        var best = 1e9, r, dx, dy, dd;
-        for (r = 0; r < rects.length; r++) {
-          dx = Math.max(rects[r][0] - x, 0, x - (rects[r][0] + rects[r][2] - 1));
-          dy = Math.max(rects[r][1] - y, 0, y - (rects[r][1] + rects[r][3] - 1));
-          dd = Math.max(dx, dy);
-          if (dd < best) best = dd;
+      var x, y, i, c;
+      /* --- (a) alignment: search AI shift vs original interior --- */
+      var er = Math.round(30 * sc), step = 4;
+      var maxDx = Math.round(48 * sc), maxDy = Math.round(32 * sc);
+      function grayA(xx, yy) { var j = (yy * tw + xx) * 4;
+        return (a[j] + a[j + 1] + a[j + 2]) / 3; }
+      function grayO(xx, yy) { var j = (yy * dw + xx) * 4;
+        return (o[j] + o[j + 1] + o[j + 2]) / 3; }
+      var bestSad = 1e18, bestDx = 0, bestDy = 0, dx, dy;
+      if (dw > er * 2 + 40 && dh > er * 2 + 40) {
+        for (dy = -maxDy; dy <= maxDy; dy += 2) for (dx = -maxDx; dx <= maxDx; dx += 2) {
+          var sad = 0, n = 0;
+          for (y = er; y < dh - er; y += step)
+            for (x = er; x < dw - er; x += step) {
+              var axx = pl + x - dx, ayy = pt + y - dy;
+              if (axx < 0 || ayy < 0 || axx >= tw || ayy >= th) continue;
+              sad += Math.abs(grayO(x, y) - grayA(axx, ayy)); n++;
+            }
+          if (n > 200 && sad / n < bestSad) { bestSad = sad / n; bestDx = dx; bestDy = dy; }
         }
-        return best;
       }
+      if (bestSad > 30) { bestDx = 0; bestDy = 0; } /* poor match: no shift */
+      if (bestDx || bestDy) {
+        var src = new Uint8ClampedArray(a);
+        for (y = 0; y < th; y++) {
+          var sy = Math.max(0, Math.min(th - 1, y - bestDy));
+          for (x = 0; x < tw; x++) {
+            var sx = Math.max(0, Math.min(tw - 1, x - bestDx));
+            i = (y * tw + x) * 4;
+            var si = (sy * tw + sx) * 4;
+            a[i] = src[si]; a[i + 1] = src[si + 1]; a[i + 2] = src[si + 2];
+          }
+        }
+      }
+      /* --- (b) inset hole on pad sides (cover white fringe) --- */
+      var ins = Math.max(2, Math.round(3 * sc));
+      var rects = (holeRects && holeRects.length) ? holeRects
+        : [[pl + (pl > 0 ? ins : 0), pt + (pt > 0 ? ins : 0),
+            dw - (pl > 0 ? ins : 0) - (pl + dw < tw ? ins : 0),
+            dh - (pt > 0 ? ins : 0) - (pt + dh < th ? ins : 0)]];
+      var R = rects[0], rx0 = R[0], ry0 = R[1], rx1 = R[0] + R[2], ry1 = R[1] + R[3];
+      function inRects(xx, yy) {
+        for (var r = 0; r < rects.length; r++)
+          if (xx >= rects[r][0] && xx < rects[r][0] + rects[r][2] &&
+              yy >= rects[r][1] && yy < rects[r][1] + rects[r][3]) return true;
+        return false;
+      }
+      /* --- (c) boundary tone offset, smoothed along boundary --- */
+      var L = 120 * sc, kHalf = Math.round(40 * sc);
+      function smoothDiff(getO, getA, len) {
+        var raw = [], out = [], k, cc;
+        for (k = 0; k < len; k++) {
+          var po = getO(k), pa = getA(k), d = [0, 0, 0];
+          for (cc = 0; cc < 3; cc++)
+            d[cc] = Math.max(-40, Math.min(40, po[cc] - pa[cc]));
+          raw.push(d);
+        }
+        for (k = 0; k < len; k++) {
+          var s = [0, 0, 0], cnt = 0;
+          for (var m = Math.max(0, k - kHalf); m <= Math.min(len - 1, k + kHalf); m++) {
+            for (cc = 0; cc < 3; cc++) s[cc] += raw[m][cc]; cnt++;
+          }
+          out.push([s[0] / cnt, s[1] / cnt, s[2] / cnt]);
+        }
+        return out;
+      }
+      function pxO(xx, yy) { var j = (yy * dw + xx) * 4; return [o[j], o[j + 1], o[j + 2]]; }
+      function pxA(xx, yy) { var j = (yy * tw + xx) * 4; return [a[j], a[j + 1], a[j + 2]]; }
+      var dL = null, dR = null, dT = null, dB = null;
+      var eIn = Math.min(6, Math.max(1, Math.round(4 * sc)));
+      if (rx0 > 0) dL = smoothDiff(
+        function (k) { return pxO(Math.max(0, rx0 - pl + eIn), Math.max(0, Math.min(dh - 1, k - pt))); },
+        function (k) { return pxA(rx0 + eIn, k); }, th);
+      if (rx1 < tw) dR = smoothDiff(
+        function (k) { return pxO(Math.min(dw - 1, rx1 - pl - 1 - eIn), Math.max(0, Math.min(dh - 1, k - pt))); },
+        function (k) { return pxA(rx1 - 1 - eIn, k); }, th);
+      if (ry0 > 0) dT = smoothDiff(
+        function (k) { return pxO(Math.max(0, Math.min(dw - 1, k - pl)), Math.max(0, ry0 - pt + eIn)); },
+        function (k) { return pxA(k, ry0 + eIn); }, tw);
+      if (ry1 < th) dB = smoothDiff(
+        function (k) { return pxO(Math.max(0, Math.min(dw - 1, k - pl)), Math.min(dh - 1, ry1 - pt - 1 - eIn)); },
+        function (k) { return pxA(k, ry1 - 1 - eIn); }, tw);
       for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
         i = (y * tw + x) * 4;
-        var dist = distToRects(x, y); /* 0 = inside original content */
-        if (dist === 0) {
+        if (inRects(x, y)) {
           if (holeOnly) { a[i + 3] = 0; }
-          else if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
+          else {
             var oi0 = ((y - pt) * dw + (x - pl)) * 4;
             for (c = 0; c < 3; c++) a[i + c] = o[oi0 + c];
             a[i + 3] = 255;
-          } else { a[i + 3] = 255; }
+          }
         } else {
-          /* pad side only: full alpha, RGB blends from edge-extended
-             original colour (guard strip) to AI — no transparent/white
-             seam line, and zero AI pixels over original content. */
-          var aiAlpha = Math.max(0, Math.min(1, (dist - guard) / f));
-          /* sample edge colour 6px INSIDE original: source edge row is
-             often a light/white border that would streak as a seam line */
-          var ex = Math.max(6, Math.min(dw - 7, x - pl));
-          var ey = Math.max(6, Math.min(dh - 7, y - pt));
-          var oi = (ey * dw + ex) * 4;
-          for (c = 0; c < 3; c++)
-            a[i + c] = Math.round(o[oi + c] * (1 - aiAlpha) + a[i + c] * aiAlpha);
+          var diff = null, dist = 0;
+          if (x < rx0 && dL) { diff = dL[y]; dist = rx0 - x; }
+          else if (x >= rx1 && dR) { diff = dR[y]; dist = x - rx1 + 1; }
+          else if (y < ry0 && dT) { diff = dT[x]; dist = ry0 - y; }
+          else if (y >= ry1 && dB) { diff = dB[x]; dist = y - ry1 + 1; }
+          if (diff) {
+            var wgt = Math.exp(-dist / L);
+            for (c = 0; c < 3; c++) a[i + c] += diff[c] * wgt;
+          }
           a[i + 3] = 255;
         }
       }
       cx.putImageData(A, 0, 0);
     } catch (e) {}
     return comp;
+  }
+  /* v3.00: bridge/Muse instruction with original rect position so the
+     model keeps geometry/exposure exact and only extends edges. */
+  function expandInstruction(tw, th, pl, pt, dw, dh, userPrompt) {
+    function pc(v, t) { return Math.round(v / t * 100); }
+    return "Generative Expand: fill the ENTIRE frame edge to edge, no white borders or blank strips anywhere; fill only the blank white area, seamlessly connected to the photo. The original photo occupies x " +
+      pc(pl, tw) + "%-" + pc(pl + dw, tw) + "%, y " + pc(pt, th) + "%-" + pc(pt + dh, th) +
+      "% of the frame — keep that exact geometry, perspective, exposure and white balance, do not shift, zoom, redraw or move anything in the photo; only extend the scene beyond its edges with the same floor/ceiling/wall planes, material, light and colours across the join, no visible seam. Foreground empty plain surface: no new chairs/tables/furniture/objects/people, no duplicated or warped furniture. Edge flowers/lights may continue. Product, packaging, label, logo and all text identical. " +
+      (userPrompt || "");
   }
   /* Fraction of the expanded (pad) area the model left near-white blank;
      >0.45 means it failed to fill — caller retries once. */
@@ -813,7 +863,7 @@
           museImageRoute({ kind: "expand", image: canvasB64,
             mask: mc.toDataURL("image/png").split(",")[1],
             prompt: expandPrompt(prompt),
-            instruction: "Generative Expand: fill the ENTIRE frame edge to edge, no white borders or blank strips anywhere; fill only the blank white area, seamlessly connected — same perspective, floor/ceiling/wall, material, light, colours, no seam. Foreground empty: no new furniture/objects/people, no duplicated furniture. Product/text identical. " + prompt,
+            instruction: expandInstruction(tw, th, pl, pt, dw, dh, prompt),
             width: tw, height: th, variations: museVariations(),
             onStatus: logStep
           }, function (d) {
