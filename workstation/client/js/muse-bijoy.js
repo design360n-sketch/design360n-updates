@@ -163,11 +163,12 @@
     var primary = eng === "muse-key" ? museDirectImage : museBridgeImage;
     primary(opts, function (d) {
       if (d && d.ok) { cb(d); return; }
-      var why = (d && d.error) || "";
-      museWorkerImage(opts, function (f) {
-        if (f && f.ok) { f.warning = why + " Tai Free AI diye korechi."; cb(f); }
-        else cb({ ok: false, error: why + " Free AI-o hoyni: " + ((f && f.error) || "") });
-      });
+      /* v2.99: NO silent Free-AI fallback — Noyon Muse select kore
+         Free AI result peye confused hoyechilen (white strips).
+         Honest error; Free AI chaile nije select korben. */
+      cb({ ok: false, code: (d && d.code) || "engine_error",
+        error: ((d && d.error) || "Muse engine-e hoyni.") +
+          " Free AI diye korte chaile engine-e Free AI select kore abar try korun." });
     });
   }
   function museVariations() {
@@ -327,7 +328,25 @@
       var frac = n ? blank / n : 0;
       var band = Math.max(maxBand(rowN, rowB, Math.max(10, th * 0.02)),
                           maxBand(colN, colB, Math.max(10, tw * 0.02)));
-      return { blank: frac > 0.4 || band > 0, frac: frac, band: band };
+      /* v2.99: full-result edge strip scan — white border strip at any
+         edge (even inside "original" rect) = blank, retry/error. */
+      function edgeStrip(vertical, fromStart) {
+        var lim = vertical ? tw : th, run2 = 0;
+        for (var k = 0; k < lim * 0.25; k++) {
+          var idx = fromStart ? k : lim - 1 - k, nn = 0, bb = 0;
+          var lim2 = vertical ? th : tw;
+          for (var m = 0; m < lim2; m += 2) {
+            var ii = vertical ? (m * tw + idx) * 4 : (idx * tw + m) * 4;
+            nn++; if (d[ii] >= 244 && d[ii+1] >= 244 && d[ii+2] >= 244) bb++;
+          }
+          if (nn && bb / nn >= 0.97) run2++; else break;
+        }
+        return run2;
+      }
+      var strip = Math.max(edgeStrip(true, true), edgeStrip(true, false),
+                           edgeStrip(false, true), edgeStrip(false, false));
+      var stripBad = strip > Math.max(6, Math.min(tw, th) * 0.015);
+      return { blank: frac > 0.4 || band > 0 || stripBad, frac: frac, band: band, strip: strip };
     } catch (e) { return { blank: false, frac: 0, band: 0 }; }
   }
   /* Expand geometry (v17.7.32): original keeps its full size, only the
@@ -507,6 +526,17 @@
       while (keepRows.length > h * 0.4 && rowUniform(keepRows[keepRows.length-1])) keepRows.pop();
       while (keepCols.length > w * 0.4 && colUniform(keepCols[0])) keepCols.shift();
       while (keepCols.length > w * 0.4 && colUniform(keepCols[keepCols.length-1])) keepCols.pop();
+      /* v2.99: edge near-white STRIP trim (>=240, >=90% of edge col/row) —
+         gradient white side strips (not pure 248) were kept as "original"
+         and showed as white borders. Edge-only: interior label/text safe. */
+      function nearWhite240(p) { return p[3] < 12 || (p[0] >= 240 && p[1] >= 240 && p[2] >= 240); }
+      function rowW240(y) { var n=0,t=0; for (var x=0;x<w;x+=2){t++; if(nearWhite240(px(x,y)))n++;} return n/t; }
+      function colW240(x) { var n=0,t=0; for (var y=0;y<h;y+=2){t++; if(nearWhite240(px(x,y)))n++;} return n/t; }
+      var maxTrimC = Math.floor(w * 0.25), maxTrimR = Math.floor(h * 0.25), tr;
+      tr = 0; while (keepCols.length > w*0.4 && tr < maxTrimC && colW240(keepCols[0]) >= 0.9) { keepCols.shift(); tr++; }
+      tr = 0; while (keepCols.length > w*0.4 && tr < maxTrimC && colW240(keepCols[keepCols.length-1]) >= 0.9) { keepCols.pop(); tr++; }
+      tr = 0; while (keepRows.length > h*0.4 && tr < maxTrimR && rowW240(keepRows[0]) >= 0.9) { keepRows.shift(); tr++; }
+      tr = 0; while (keepRows.length > h*0.4 && tr < maxTrimR && rowW240(keepRows[keepRows.length-1]) >= 0.9) { keepRows.pop(); tr++; }
       if (keepRows.length === h && keepCols.length === w) return null;
       function segs(a) { var s = [], st = a[0], pr = a[0];
         for (var i = 1; i < a.length; i++) { if (a[i] === pr + 1) pr = a[i];
@@ -783,7 +813,7 @@
           museImageRoute({ kind: "expand", image: canvasB64,
             mask: mc.toDataURL("image/png").split(",")[1],
             prompt: expandPrompt(prompt),
-            instruction: "Generative Expand: fill only the blank white area, seamlessly connected — same perspective, floor/ceiling/wall, material, light, colours, no seam. Foreground empty: no new furniture/objects/people, no duplicated furniture. Product/text identical. " + prompt,
+            instruction: "Generative Expand: fill the ENTIRE frame edge to edge, no white borders or blank strips anywhere; fill only the blank white area, seamlessly connected — same perspective, floor/ceiling/wall, material, light, colours, no seam. Foreground empty: no new furniture/objects/people, no duplicated furniture. Product/text identical. " + prompt,
             width: tw, height: th, variations: museVariations(),
             onStatus: logStep
           }, function (d) {
