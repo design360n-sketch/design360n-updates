@@ -397,6 +397,19 @@
      AI-edge, clamped, exp decay ~120px into fill only) — fill meets the
      original edge colour exactly at the join and relaxes to AI tone
      away from it. No edge-extend streak, no AI over product/text. */
+
+  /* v3.02 WHOLE-AI expand (A/B verified expand-debug12): Muse bridge
+     result alone is seamless; original-paste composite drew seam/ghost
+     chairs (AI redraws scene slightly shifted). Ratio expand now places
+     AI result WHOLE as new layer; original layer untouched below for
+     compare. Trade-off: product/text may be redrawn slightly. */
+  function expandWholeCanvas(ai, tw, th) {
+    var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
+    var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(ai, 0, 0, tw, th);
+    return comp;
+  }
+
   function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly, holeRects) {
     var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
     var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
@@ -872,7 +885,7 @@
               logStep("⚠ Expand hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.");
               return;
             }
-            logStep("✓ AI result esheche — 4/4 original bosiye place korchi… " + engineNote(d));
+            logStep("✓ AI result esheche — 4/4 seamless whole result place korchi (original niche thakbe compare-er jonno; product/text thakle check korun)… " + engineNote(d));
             var varImgs = d.images && d.images.length ? d.images : [d.image];
             varImgs.forEach(function (varB64, vi) {
             var ai = new Image();
@@ -889,7 +902,7 @@
                   return;
                 }
                 btn.disabled = false;
-                var comp = expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, true);
+                var comp = expandWholeCanvas(ai, tw, th);
                 var b64 = comp.toDataURL("image/png").split(",")[1];
                 var layerNm = "Generative Expand " + (vi + 1);
                 if (geo.place && cs) {

@@ -1,6 +1,6 @@
-/* Design360n v3.01 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v3.02 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "3.01";
+  var PANEL_VERSION = "3.02";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1404,7 +1404,7 @@
     return canvas;
   }
 
-  /* Expand composite v3.01 SEAM FIX (verified expand-debug10 on Noyon's
+  /* Expand composite v3.02 SEAM FIX (verified expand-debug10 on Noyon's
      14:23 bridge job): raw Muse result was seamless full-frame, but the
      old composite drew the seam — (1) AI scene shifted ~20px vs original
      (geometry/tone redraw), (2) 2px white JPEG fringe inside the original
@@ -1417,6 +1417,19 @@
      AI-edge, clamped, exp decay ~120px into fill only) — fill meets the
      original edge colour exactly at the join and relaxes to AI tone
      away from it. No edge-extend streak, no AI over product/text. */
+
+  /* v3.02 WHOLE-AI expand (A/B verified expand-debug12): Muse bridge
+     result alone is seamless; original-paste composite drew seam/ghost
+     chairs (AI redraws scene slightly shifted). Ratio expand now places
+     AI result WHOLE as new layer; original layer untouched below for
+     compare. Trade-off: product/text may be redrawn slightly. */
+  function expandWholeCanvas(ai, tw, th) {
+    var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
+    var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(ai, 0, 0, tw, th);
+    return comp;
+  }
+
   function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly, holeRects) {
     var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
     var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
@@ -1429,7 +1442,7 @@
       var a = A.data, o = O.data;
       var sc = Math.max(tw, th) / 1024;
       var x, y, i, c;
-      /* --- (a) alignment v3.01: scale+shift search. Bridge model
+      /* --- (a) alignment v3.02: scale+shift search. Bridge model
          redraws scene at slightly different scale (screenshot 14:35:
          bottom fill zoomed, chairs cut at horizontal seam) — shift-only
          could not connect geometry. Search uniform scale 0.86-1.16
@@ -1532,7 +1545,7 @@
         if (inRects(x, y)) {
           if (holeOnly) { a[i + 3] = 0; }
           else {
-            /* v3.01 feather band: blend aligned AI into original near
+            /* v3.02 feather band: blend aligned AI into original near
                pad-side edges (smoothstep over ~56px) so join has no
                hard cut; deep interior stays pixel-exact. */
             var oi0 = ((y - pt) * dw + (x - pl)) * 4;
@@ -1564,7 +1577,7 @@
     } catch (e) {}
     return comp;
   }
-  /* v3.01: bridge/Muse instruction with original rect position so the
+  /* v3.02: bridge/Muse instruction with original rect position so the
      model keeps geometry/exposure exact and only extends edges. */
   function expandInstruction(tw, th, pl, pt, dw, dh, userPrompt) {
     function pc(v, t) { return Math.round(v / t * 100); }
@@ -1770,7 +1783,7 @@
                   var chk = expandBlankCheck(ai, tw, th, dw, dh, pl, pt, null);
                   if (chk.blank) blankSeen = true;
                   else {
-                    var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true, holeRects);
+                    var comp = expandWholeCanvas(ai, tw, th);
                     expandCornerAlpha(comp, c);
                     var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand_" + vi + ".png");
                     fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
@@ -1791,7 +1804,7 @@
                   paths.forEach(function (escOut, i2) {
                     run('auraPlaceAIResultExact("' + escOut + '", "Generative Expand ' + (i2 + 1) + '", 0, 0, ' +
                         finalW + ", " + finalH + ", " + (i2 === 0 ? "true" : "false") + ")",
-                        "Expand placed ✓ " + engineNote(data) + (paths.length > 1 ? " 2 variation layer-e ache — eye icon diye toggle kore pochondo korun." : ""));
+                        "Expand placed ✓ seamless AI result (original layer niche ache compare-er jonno; product/text thakle check korun, AI redraw korte pare) " + engineNote(data) + (paths.length > 1 ? " 2 variation layer-e ache — eye icon diye toggle kore pochondo korun." : ""));
                   });
                 });
               };
@@ -1851,7 +1864,7 @@
     var md = mc.getContext("2d").getImageData(0, 0, tw, th).data;
     var N = tw * th, sel = new Uint8Array(N), base = new Float32Array(N * 3);
     var depth = new Int16Array(N), queue = [], i, x, y;
-    var aiEdge = new Float32Array(N * 3); /* v3.01 boundary AI colour */
+    var aiEdge = new Float32Array(N * 3); /* v3.02 boundary AI colour */
     for (i = 0; i < N; i++) {
       sel[i] = md[i * 4] > 128 ? 1 : 0;
       depth[i] = sel[i] ? -1 : 0;
@@ -1869,7 +1882,7 @@
         queue.push(i);
       }
     }
-    var maxDepth = Math.round(Math.max(tw, th) * 0.12), head = 0; /* v3.01 wide tone decay */
+    var maxDepth = Math.round(Math.max(tw, th) * 0.12), head = 0; /* v3.02 wide tone decay */
     while (head < queue.length) {
       i = queue[head++]; x = i % tw; y = (i - x) / tw;
       if (depth[i] >= maxDepth) continue;
@@ -1888,7 +1901,7 @@
       var j = i * 4;
       if (!sel[i]) { a[j + 3] = 0; continue; }
       var dd = depth[i] < 0 ? maxDepth : depth[i];
-      /* v3.01: AI + boundary tone offset decaying into fill (no
+      /* v3.02: AI + boundary tone offset decaying into fill (no
          edge-extend streak, no guard band); at boundary fill colour =
          original edge colour, relaxes to AI tone ~120px in. */
       var wgt2 = Math.exp(-dd / Math.max(20, Math.max(tw, th) * 0.078));
