@@ -1,6 +1,6 @@
-/* Design360n v2.82 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.83 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.82";
+  var PANEL_VERSION = "2.83";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -865,80 +865,218 @@
 
 
 
+
+  /* ---- Muse AI chat + writer (free Design360n cloud AI, no key) ---- */
+  var MUSE_API = "https://design360n-api.design360n.workers.dev/";
+  var museHistory = [], museLastReply = "", museQuickType = "";
+  function museAddMsg(text, who) {
+    var box = $("museMsgs"); if (!box) return null;
+    var d = document.createElement("div");
+    d.className = "muse-msg " + who; d.textContent = text;
+    box.appendChild(d); d.scrollIntoView({ block: "end" });
+    return d;
+  }
+  function museBusy(b) { if ($("museSend")) $("museSend").disabled = b; }
+  function musePost(payload, cb) {
+    fetch(MUSE_API, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { cb(d); })
+      .catch(function (err) { cb({ ok: false, error: "Network error — internet check kore abar try korun. (" + err.message + ")" }); });
+  }
+  var museQs = document.querySelectorAll(".muse-q");
+  for (var mq = 0; mq < museQs.length; mq++) museQs[mq].addEventListener("click", function () {
+    var type = this.getAttribute("data-muse-type");
+    museQuickType = (museQuickType === type) ? "" : type;
+    for (var k = 0; k < museQs.length; k++) museQs[k].classList.toggle("sel", museQs[k].getAttribute("data-muse-type") === museQuickType);
+    var hints = { caption: "Topic likhun — jemon: burger restaurant Eid offer", expand: "Photo-ta ki rokom, ki diye expand hobe likhun", poster: "Poster-er topic likhun — jemon: coaching admission open", bio: "Apnar naam, kaj, experience likhun" };
+    if ($("museInput")) { $("museInput").placeholder = museQuickType ? hints[museQuickType] : "Likhen…"; $("museInput").focus(); }
+    setStatus(museQuickType ? "Quick mode: " + museQuickType + " — topic likhe Send korun." : "Chat mode.");
+  });
+  function museSend() {
+    var inp = $("museInput"); if (!inp) return;
+    var text = (inp.value || "").trim();
+    if (!text) { setStatus("Age kichu likhun, tarpor Send korun.", "err"); return; }
+    museAddMsg(text, "me"); inp.value = ""; museBusy(true);
+    var wait = museAddMsg("Muse likhche…", "ai");
+    function done(d) {
+      museBusy(false);
+      if (!d || !d.ok || !d.text) {
+        wait.textContent = "⚠ " + ((d && d.error) || "AI busy — ektu pore abar try korun.");
+        wait.className = "muse-msg err"; setStatus("Muse AI reply asheni — abar try korun.", "err"); return;
+      }
+      wait.textContent = d.text; museLastReply = d.text;
+      museHistory.push({ role: "user", content: text }, { role: "assistant", content: d.text });
+      if (museHistory.length > 10) museHistory = museHistory.slice(-10);
+      wait.scrollIntoView({ block: "end" }); setStatus("Muse AI reply ready ✓", "ok");
+    }
+    if (museQuickType) musePost({ action: "aiGenerate", type: museQuickType, language: "auto", topic: text }, done);
+    else musePost({ action: "aiChat", messages: museHistory.concat([{ role: "user", content: text }]) }, done);
+  }
+  if ($("museSend")) $("museSend").addEventListener("click", museSend);
+  if ($("museInput")) $("museInput").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); museSend(); }
+  });
+  if ($("museClear")) $("museClear").addEventListener("click", function () {
+    museHistory = []; museLastReply = "";
+    if ($("museMsgs")) $("museMsgs").innerHTML = "";
+    museAddMsg("Notun chat shuru. Ki lagbe bolun?", "ai"); setStatus("Chat clear ✓", "ok");
+  });
+  if ($("museCopy")) $("museCopy").addEventListener("click", function () {
+    if (!museLastReply) { setStatus("Age Muse-er reply nin, tarpor copy korun.", "err"); return; }
+    var ta = document.createElement("textarea"); ta.value = museLastReply;
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); setStatus("Reply copy hoyeche ✓", "ok"); }
+    catch (e) { setStatus("Copy hoyni — reply select kore Ctrl+C korun.", "err"); }
+    document.body.removeChild(ta);
+  });
+  if ($("museToLayer")) $("museToLayer").addEventListener("click", function () {
+    if (!museLastReply) { setStatus("Age Muse-er reply nin, tarpor text layer-e bosan.", "err"); return; }
+    var esc = museLastReply.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\r");
+    run('auraAddTextLayer("' + esc + '")', "Muse text layer added!");
+  });
+
   /* ---- Free AI Expand (Cloudflare Workers AI inpainting via design360n-api, no key/billing) ---- */
   if ($("runFreeAIExpand")) $("runFreeAIExpand").addEventListener("click", function () {
-    var dir = $ ("expandDir") ? $("expandDir").value : "all";
+    var dir = $("expandDir") ? $("expandDir").value : "all";
     var addPx = parseInt($("expAddPx") ? $("expAddPx").value : "200", 10) || 200;
     if (addPx < 20) addPx = 200;
-    var prompt = $ ("genPrompt") ? ($("genPrompt").value || "").trim() : "";
+    var prompt = $("genPrompt") ? ($("genPrompt").value || "").trim() : "";
+    var btn = $("runFreeAIExpand"); btn.disabled = true;
+    function fail(msg) { btn.disabled = false; setStatus(msg, "err"); }
     setStatus("Exporting canvas for Free AI Expand…");
     cs.evalScript("auraExportExpandSource()", function (res) {
       var s = (res == null) ? "" : String(res);
-      if (s.indexOf("PATH:") !== 0) { setStatus(s || "Error: Canvas export failed.", "err"); return; }
+      if (s.indexOf("PATH:") !== 0) { fail(s || "Error: Canvas export failed. Photoshop-e ekta document khola ache to?"); return; }
       var parts = s.substring(5).split("|");
       var inPath = parts[0].trim(), sw = parseInt(parts[1], 10), sh = parseInt(parts[2], 10);
+      var docW = parseInt(parts[3], 10) || sw, docH = parseInt(parts[4], 10) || sh;
       var fsMod = null, osMod = null, pathMod = null;
       try { fsMod = require("fs"); osMod = require("os"); pathMod = require("path"); } catch (eReq) {}
-      if (!fsMod) { setStatus("Error: CEP Node.js fs module unavailable.", "err"); return; }
+      if (!fsMod) { fail("Error: CEP Node.js fs module unavailable."); return; }
       var img = new Image();
       img.onload = function () {
         try {
-          /* pad amounts in exported-image pixels (export already <=1024) */
-          var pad = Math.round(addPx * (sw / Math.max(1, parseInt(parts[3], 10) || sw)));
-          pad = Math.max(24, Math.min(512, pad));
-          var pl = (dir === "left" || dir === "horiz" || dir === "all") ? (dir === "all" ? Math.round(pad/2) : pad) : 0;
-          var pr = (dir === "right" || dir === "horiz" || dir === "all") ? (dir === "all" ? pad - pl : pad) : 0;
-          var pt = (dir === "top" || dir === "vert" || dir === "all") ? (dir === "all" ? Math.round(pad/2) : pad) : 0;
-          var pb = (dir === "bottom" || dir === "vert" || dir === "all") ? (dir === "all" ? pad - pt : pad) : 0;
-          var tw = sw + pl + pr, th = sh + pt + pb;
-          var scale = Math.min(1, 1024 / Math.max(tw, th));
-          tw = Math.round(tw * scale); th = Math.round(th * scale);
-          pl = Math.round(pl * scale); pt = Math.round(pt * scale);
-          var dw = Math.round(sw * scale), dh = Math.round(sh * scale);
+          /* doc-space pads (slider px = document px) */
+          var dpl = 0, dpr = 0, dpt = 0, dpb = 0;
+          if (dir === "all") { dpl = Math.round(addPx/2); dpr = addPx - dpl; dpt = Math.round(addPx/2); dpb = addPx - dpt; }
+          else if (dir === "left") dpl = addPx;
+          else if (dir === "right") dpr = addPx;
+          else if (dir === "top") dpt = addPx;
+          else if (dir === "bottom") dpb = addPx;
+          else if (dir === "horiz") { dpl = addPx; dpr = addPx; }
+          else if (dir === "vert") { dpt = addPx; dpb = addPx; }
+          var finalW = docW + dpl + dpr, finalH = docH + dpt + dpb;
+          /* AI input: padded canvas at largest size <=1280 (model context) */
+          var inScale = Math.min(1, 1280 / Math.max(finalW, finalH));
+          var tw = Math.max(256, Math.round(finalW * inScale / 8) * 8);
+          var th = Math.max(256, Math.round(finalH * inScale / 8) * 8);
+          var kx = tw / finalW, ky = th / finalH;
+          var pl = Math.round(dpl * kx), pt = Math.round(dpt * ky);
+          var dw = tw - Math.round((dpl + dpr) * kx), dh = th - Math.round((dpt + dpb) * ky);
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
-          var ctx = c.getContext("2d");
-          /* edge-stretch fill so inpainting has colour context, then original on top */
-          ctx.drawImage(img, 0, 0, sw, sh, 0, 0, tw, th);
+          var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+          /* mirrored edge context (sharper than stretch/blur) + original */
+          ctx.save(); ctx.translate(pl + dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl - dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, -dw, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt + dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
+          ctx.save(); ctx.translate(pl, pt - dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, -dh, dw, dh); ctx.restore();
           ctx.drawImage(img, 0, 0, sw, sh, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
           mctx.fillStyle = "#000000";
-          var inset = 6; /* repaint a 6px seam so edges blend */
+          var inset = 8;
           mctx.fillRect(pl + inset, pt + inset, Math.max(1, dw - inset * 2), Math.max(1, dh - inset * 2));
-          var imageB64 = c.toDataURL("image/png").split(",")[1];
-          var maskB64 = mc.toDataURL("image/png").split(",")[1];
-          setStatus("Free AI expanding… (10-30 sec lagte pare)");
-          fetch("https://design360n-api.design360n.workers.dev/", {
-            method: "POST",
-            headers: { "Content-Type": "text/plain" },
-            body: JSON.stringify({ action: "aiExpand", image: imageB64, mask: maskB64, prompt: prompt, width: tw, height: th })
+          /* flux reference must be <=512: separate small copy */
+          var refScale = Math.min(1, 512 / Math.max(tw, th));
+          var rc = document.createElement("canvas");
+          rc.width = Math.round(tw * refScale); rc.height = Math.round(th * refScale);
+          rc.getContext("2d").drawImage(c, 0, 0, rc.width, rc.height);
+          /* request LARGE output (up to 1920) so result is not upscaled blur */
+          var outScale = Math.min(1920 / Math.max(finalW, finalH), 2);
+          var outW = Math.round(finalW * Math.min(1, outScale) / 8) * 8;
+          var outH = Math.round(finalH * Math.min(1, outScale) / 8) * 8;
+          if (Math.max(outW, outH) < 1024) { var up = 1024 / Math.max(outW, outH); outW = Math.round(outW*up/8)*8; outH = Math.round(outH*up/8)*8; }
+          setStatus("Free AI expanding (sharp HD)… 15-45 sec lagte pare");
+          fetch(MUSE_API, {
+            method: "POST", headers: { "Content-Type": "text/plain" },
+            body: JSON.stringify({ action: "aiExpand",
+              image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
+              refImage: rc.toDataURL("image/jpeg", 0.92).split(",")[1],
+              mask: mc.toDataURL("image/png").split(",")[1],
+              prompt: prompt, width: tw, height: th, outWidth: outW, outHeight: outH })
           })
           .then(function (r) { return r.json(); })
           .then(function (data) {
             if (!data || !data.ok || !data.image) {
-              setStatus("Error: " + ((data && data.error) || "Free AI busy, ektu pore try korun."), "err"); return;
+              fail("⚠ AI expand hoyni: " + ((data && data.error) || "AI busy") + " — blur fill deya hoyni. Ektu pore abar try korun, ba niche offline Expand use korun.");
+              return;
             }
-            var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
-            fsMod.writeFileSync(outPath, Buffer.from(data.image, "base64"));
-            var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-            var ratio = (tw / th).toFixed(5);
-            cs.evalScript('auraPrepareExpandCanvas(' + ratio + ', "' + dir + '")', function (r2) {
-              var s2 = (r2 == null) ? "" : String(r2);
-              if (s2.indexOf("OK") !== 0) { setStatus(s2 || "Error: Canvas resize failed.", "err"); return; }
-              run('auraPlaceTempAIResult("' + escOut + '", "Design360n Free AI Expand")', "Free AI Expand placed!");
-            });
+            var ai = new Image();
+            ai.onload = function () {
+              try {
+                /* composite at AI output size: sharpen, then punch feathered
+                   hole where original is — original layers stay full-res below */
+                var comp = document.createElement("canvas");
+                comp.width = ai.naturalWidth; comp.height = ai.naturalHeight;
+                var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+                try { cx.filter = "contrast(1.06) saturate(1.05)"; } catch (eF) {}
+                cx.drawImage(ai, 0, 0);
+                try { cx.filter = "none"; } catch (eF2) {}
+                sharpenCanvas(comp, 0.55);
+                var sx = comp.width / tw, sy = comp.height / th;
+                var hx = pl * sx, hy = pt * sy, hw = dw * sx, hh = dh * sy;
+                var feather = Math.max(8, Math.round(Math.min(hw, hh) * 0.02));
+                cx.globalCompositeOperation = "destination-out";
+                var hole = document.createElement("canvas"); hole.width = comp.width; hole.height = comp.height;
+                var hctx = hole.getContext("2d");
+                hctx.fillStyle = "#000"; hctx.fillRect(hx + feather, hy + feather, hw - feather*2, hh - feather*2);
+                try { hctx.filter = "blur(" + feather + "px)"; } catch (eB) {}
+                hctx.drawImage(hole, 0, 0);
+                cx.drawImage(hole, 0, 0);
+                cx.globalCompositeOperation = "source-over";
+                var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
+                fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
+                var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+                cs.evalScript("auraPrepareExpandCanvasExact(" + dpl + "," + dpt + "," + dpr + "," + dpb + ")", function (r2) {
+                  var s2 = (r2 == null) ? "" : String(r2);
+                  if (s2.indexOf("OK") !== 0) { fail(s2 || "Error: Canvas resize failed."); return; }
+                  btn.disabled = false;
+                  run('auraPlaceTempAIResult("' + escOut + '", "Design360n Free AI Expand")', "Free AI Expand placed — original full quality-te ache!");
+                });
+              } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
+            };
+            ai.onerror = function () { fail("⚠ AI result load hoyni — abar try korun."); };
+            ai.src = "data:" + (data.mimeType || "image/png") + ";base64," + data.image;
           })
-          .catch(function (err) { setStatus("Error: Network — " + err.message, "err"); });
-        } catch (e) { setStatus("Error: " + e.message, "err"); }
+          .catch(function (err) { fail("⚠ Network error — AI expand hoyni, blur fill-o deya hoyni. Internet check kore abar try korun. (" + err.message + ")"); });
+        } catch (e) { fail("Error: " + e.message); }
       };
-      img.onerror = function () { setStatus("Error: Exported canvas load failed.", "err"); };
-      try {
-        var b64 = fsMod.readFileSync(inPath).toString("base64");
-        img.src = "data:image/png;base64," + b64;
-      } catch (eRd) { setStatus("Error: Could not read exported canvas: " + eRd.message, "err"); }
+      img.onerror = function () { fail("Error: Exported canvas load failed."); };
+      try { img.src = "data:image/png;base64," + fsMod.readFileSync(inPath).toString("base64"); }
+      catch (eRd) { fail("Error: Could not read exported canvas: " + eRd.message); }
     });
   });
+
+  /* Unsharp-mask convolution (detail pass on AI expanded area) */
+  function sharpenCanvas(cv, amount) {
+    try {
+      var w = cv.width, h = cv.height;
+      if (w * h > 4200000) return; /* skip huge canvases for speed */
+      var ctx = cv.getContext("2d");
+      var src = ctx.getImageData(0, 0, w, h), dst = ctx.createImageData(w, h);
+      var s = src.data, d = dst.data, a = amount;
+      for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+        var i = (y * w + x) * 4;
+        var xm = x > 0 ? i - 4 : i, xp = x < w - 1 ? i + 4 : i;
+        var ym = y > 0 ? i - w * 4 : i, yp = y < h - 1 ? i + w * 4 : i;
+        for (var ch = 0; ch < 3; ch++)
+          d[i + ch] = s[i + ch] + a * (4 * s[i + ch] - s[xm + ch] - s[xp + ch] - s[ym + ch] - s[yp + ch]) / 2;
+        d[i + 3] = s[i + 3];
+      }
+      ctx.putImageData(dst, 0, 0);
+    } catch (e) {}
+  }
 
   /* ---- Gemini AI Extreme Expand / Fill (BYOK Free API Key via CEP Node.js + fetch) ---- */
   var gKeyInput = $("geminiApiKey");

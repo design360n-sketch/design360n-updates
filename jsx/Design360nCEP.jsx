@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.82";
+var DESIGN360N_VERSION = "2.83";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3419,7 +3419,7 @@ function auraExportExpandSource() {
         var copy = doc.duplicate("Design360n_EXP_TMP", true);
         var ew = copy.width.as("px"), eh = copy.height.as("px");
         try {
-            var maxDim = 1024;
+            var maxDim = 1536;
             if (ew > maxDim || eh > maxDim) {
                 var sc = maxDim / Math.max(ew, eh);
                 ew = Math.round(ew * sc); eh = Math.round(eh * sc);
@@ -3430,7 +3430,7 @@ function auraExportExpandSource() {
         var opt = new PNGSaveOptions(); opt.compression = 4; opt.interlaced = false;
         copy.saveAs(tmpFile, opt, true, Extension.LOWERCASE);
         copy.close(SaveOptions.DONOTSAVECHANGES);
-        return "PATH:" + tmpFile.fsName + "|" + Math.round(ew) + "|" + Math.round(eh) + "|" + docW;
+        return "PATH:" + tmpFile.fsName + "|" + Math.round(ew) + "|" + Math.round(eh) + "|" + docW + "|" + Math.round(doc.height.as("px"));
     } catch (e) {
         return "Error: Could not export canvas for AI Expand — " + e.message;
     }
@@ -3458,6 +3458,77 @@ function auraPrepareExpandCanvas(ratio, dir) {
         return "OK: canvas " + newW + "x" + newH;
     } catch (e) {
         return "Error: Canvas resize failed — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e2) {}
+    }
+}
+
+/* Exact canvas grow by doc-px pads each side (v2.83): width then height,
+   anchor chosen so existing art lands at (padL, padT). */
+function auraPrepareExpandCanvasExact(padL, padT, padR, padB) {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    try {
+        var W = Math.round(doc.width.as("px")), H = Math.round(doc.height.as("px"));
+        var newW = W + padL + padR, newH = H + padT + padB;
+        if (newW !== W) {
+            var ax = AnchorPosition.MIDDLECENTER;
+            if (padL > 0 && padR === 0) ax = AnchorPosition.MIDDLERIGHT;
+            else if (padR > 0 && padL === 0) ax = AnchorPosition.MIDDLELEFT;
+            doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(H, "px"), ax);
+            if (padL > 0 && padR > 0 && padL !== padR) {
+                var shiftX = padL - Math.round((padL + padR) / 2);
+                if (shiftX !== 0) for (var i = 0; i < doc.layers.length; i++) {
+                    try { doc.layers[i].translate(UnitValue(shiftX, "px"), UnitValue(0, "px")); } catch (eL) {}
+                }
+            }
+        }
+        if (newH !== H) {
+            var ay = AnchorPosition.MIDDLECENTER;
+            if (padT > 0 && padB === 0) ay = AnchorPosition.BOTTOMCENTER;
+            else if (padB > 0 && padT === 0) ay = AnchorPosition.TOPCENTER;
+            doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(newH, "px"), ay);
+            if (padT > 0 && padB > 0 && padT !== padB) {
+                var shiftY = padT - Math.round((padT + padB) / 2);
+                if (shiftY !== 0) for (var j = 0; j < doc.layers.length; j++) {
+                    try { doc.layers[j].translate(UnitValue(0, "px"), UnitValue(shiftY, "px")); } catch (eL2) {}
+                }
+            }
+        }
+        return "OK: canvas " + newW + "x" + newH;
+    } catch (e) {
+        return "Error: Canvas resize failed — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e2) {}
+    }
+}
+
+/* Muse AI: add reply as editable point-text layer, centred (v2.83). */
+function auraAddTextLayer(text) {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document. Age ekta document khulun.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    try {
+        var W = doc.width.as("px"), H = doc.height.as("px");
+        var lyr = doc.artLayers.add();
+        lyr.kind = LayerKind.TEXT;
+        lyr.name = "Muse AI Text";
+        var ti = lyr.textItem;
+        ti.contents = String(text || "");
+        ti.justification = Justification.CENTER;
+        var size = Math.max(20, Math.min(110, Math.round(W / 22)));
+        ti.size = UnitValue(size, "pt");
+        try { ti.font = "Arial-BoldMT"; } catch (eF) {}
+        var col = new SolidColor(); col.rgb.hexValue = "FFFFFF";
+        ti.color = col;
+        ti.position = [UnitValue(W / 2, "px"), UnitValue(H / 2, "px")];
+        doc.activeLayer = lyr;
+        return "OK: Muse text layer bosano hoyeche — Type tool diye edit korun.";
+    } catch (e) {
+        return "Error: Text layer bosano jayni — " + e.message;
     } finally {
         try { app.preferences.rulerUnits = oldU; } catch (e2) {}
     }

@@ -1,6 +1,6 @@
 {
-  "version": "2.82",
-  "notes": "Free AI Expand (no API key/billing) via Design360n cloud AI inpainting; JSX/panel version sync fix",
+  "version": "2.83",
+  "notes": "Muse AI chat inside Photoshop + sharper HD Free AI Expand (large output, original full-res, exact canvas)",
   "baseUrl": "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/",
   "downloadUrl": "https://github.com/design360n-sketch/design360n-updates/releases/latest",
   "files": [
