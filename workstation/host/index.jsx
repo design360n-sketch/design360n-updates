@@ -5248,7 +5248,7 @@ function dmPlaceMuseImage(filePath, name) {
         return "Error: Image bosano jayni — " + err.message;
     }
 }
-/* Muse Expand placement (v17.7.32): result covers the selection bounds
+/* Muse Expand placement (v17.7.33): result covers the selection bounds
    expanded to the target ratio EXACTLY, on a new top layer — never 92%
    of the artboard, never behind the white artboard rect/original photo
    (that was the huge white frame with tiny centre photo). left/top are

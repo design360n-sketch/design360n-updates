@@ -1,6 +1,6 @@
-/* Design360n v2.88 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.89 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.88";
+  var PANEL_VERSION = "2.89";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1041,6 +1041,61 @@
     });
   });
 
+
+  /* Clean expand source (v2.89): remove internal uniform white bands
+     (previous bad expand / screenshot) by stitching, trim uniform edge
+     frame (white or dark UI bar) on ANY side. Returns {canvas,left,top,
+     width,height,srcW,srcH,removed} or null if nothing to clean. */
+  function cleanExpandSource(img) {
+    try {
+      var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (!w || !h) return null;
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      var cx = c.getContext("2d"); cx.drawImage(img, 0, 0);
+      var d = cx.getImageData(0, 0, w, h).data;
+      function px(x, y) { var i = (y * w + x) * 4; return [d[i], d[i+1], d[i+2], d[i+3]]; }
+      function nearWhite(p) { return p[3] < 12 || (p[0] >= 248 && p[1] >= 248 && p[2] >= 248); }
+      function rowWhiteFrac(y) { var n = 0, t = 0;
+        for (var x = 0; x < w; x += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
+      function colWhiteFrac(x) { var n = 0, t = 0;
+        for (var y = 0; y < h; y += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
+      var keepRows = [], keepCols = [], y, x;
+      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.75) keepRows.push(y);
+      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.75) keepCols.push(x);
+      if (keepRows.length < h * 0.4) { keepRows = []; for (y = 0; y < h; y++) keepRows.push(y); }
+      if (keepCols.length < w * 0.4) { keepCols = []; for (x = 0; x < w; x++) keepCols.push(x); }
+      /* trim uniform dark/white edge frame (screenshot UI bar etc.) */
+      function rowUniform(yy) { var p0 = px(2, yy), n = 0, t = 0;
+        for (var xx = 0; xx < w; xx += 4) { t++; var p = px(xx, yy);
+          if (Math.abs(p[0]-p0[0]) < 14 && Math.abs(p[1]-p0[1]) < 14 && Math.abs(p[2]-p0[2]) < 14) n++; }
+        return n / t > 0.92; }
+      function colUniform(xx) { var p0 = px(xx, 2), n = 0, t = 0;
+        for (var yy = 0; yy < h; yy += 4) { t++; var p = px(xx, yy);
+          if (Math.abs(p[0]-p0[0]) < 14 && Math.abs(p[1]-p0[1]) < 14 && Math.abs(p[2]-p0[2]) < 14) n++; }
+        return n / t > 0.92; }
+      while (keepRows.length > h * 0.4 && rowUniform(keepRows[0])) keepRows.shift();
+      while (keepRows.length > h * 0.4 && rowUniform(keepRows[keepRows.length-1])) keepRows.pop();
+      while (keepCols.length > w * 0.4 && colUniform(keepCols[0])) keepCols.shift();
+      while (keepCols.length > w * 0.4 && colUniform(keepCols[keepCols.length-1])) keepCols.pop();
+      if (keepRows.length === h && keepCols.length === w) return null;
+      function segs(a) { var s = [], st = a[0], pr = a[0];
+        for (var i = 1; i < a.length; i++) { if (a[i] === pr + 1) pr = a[i];
+          else { s.push([st, pr]); st = pr = a[i]; } } s.push([st, pr]); return s; }
+      var oc = document.createElement("canvas");
+      oc.width = keepCols.length; oc.height = keepRows.length;
+      var octx = oc.getContext("2d"), dy = 0;
+      segs(keepRows).forEach(function (rs) { var dx = 0;
+        segs(keepCols).forEach(function (cs2) {
+          octx.drawImage(c, cs2[0], rs[0], cs2[1]-cs2[0]+1, rs[1]-rs[0]+1,
+                         dx, dy, cs2[1]-cs2[0]+1, rs[1]-rs[0]+1);
+          dx += cs2[1] - cs2[0] + 1; });
+        dy += rs[1] - rs[0] + 1; });
+      return { canvas: oc, left: keepCols[0], top: keepRows[0],
+               width: oc.width, height: oc.height, srcW: w, srcH: h,
+               removed: (h - keepRows.length) + (w - keepCols.length) };
+    } catch (e) { return null; }
+  }
+
   /* ---- Free AI Expand (Cloudflare Workers AI inpainting via design360n-api, no key/billing) ---- */
   if ($("runFreeAIExpand")) $("runFreeAIExpand").addEventListener("click", function () {
     var dir = $("expandDir") ? $("expandDir").value : "all";
@@ -1062,6 +1117,10 @@
       var img = new Image();
       img.onload = function () {
         try {
+          var cleanedSrc = cleanExpandSource(img);
+          var srcImgPS = cleanedSrc ? cleanedSrc.canvas : img;
+          if (cleanedSrc) { sw = cleanedSrc.width; sh = cleanedSrc.height;
+            setStatus("Sada band/frame remove korechi — asol photo diye expand korchi…"); }
           /* doc-space pads (slider px = document px) */
           var dpl = 0, dpr = 0, dpt = 0, dpb = 0;
           if (dir === "all") { dpl = Math.round(addPx/2); dpr = addPx - dpl; dpt = Math.round(addPx/2); dpb = addPx - dpt; }
@@ -1081,13 +1140,10 @@
           var dw = tw - Math.round((dpl + dpr) * kx), dh = th - Math.round((dpt + dpb) * ky);
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
-          /* mirrored edge context (sharper than stretch/blur) + original */
-          ctx.drawImage(img, 0, 0, sw, sh, 0, 0, tw, th);
-          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(img, 0, 0, sw, sh, 0, 0, dw, dh); ctx.restore();
-          ctx.drawImage(img, 0, 0, sw, sh, pl, pt, dw, dh);
+          /* WHITE pad (v2.89): flux fills white with new scene; mirrored
+             pad was preserved as duplicates. Cleaned original centred. */
+          ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tw, th);
+          ctx.drawImage(srcImgPS, 0, 0, sw, sh, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
@@ -1122,7 +1178,7 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                /* composite at EXACT requested ratio (v2.88): AI cover-cropped
+                /* composite at EXACT requested ratio (v2.89): AI cover-cropped
                    to fill outW x outH (model may return another ratio — never
                    stretch/misplace the hole), sharpen, then punch feathered
                    hole where original is — original layers stay full-res below */

@@ -162,6 +162,61 @@
     return { finalW: finalW, finalH: finalH, tw: tw, th: th, dw: dw, dh: dh,
              pl: pl, pt: pt, outW: outW, outH: outH, place: place };
   }
+
+  /* Clean expand source (v17.7.33): remove internal uniform white bands
+     (previous bad expand / screenshot) by stitching, trim uniform edge
+     frame (white or dark UI bar) on ANY side. Returns {canvas,left,top,
+     width,height,srcW,srcH,removed} or null if nothing to clean. */
+  function cleanExpandSource(img) {
+    try {
+      var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (!w || !h) return null;
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      var cx = c.getContext("2d"); cx.drawImage(img, 0, 0);
+      var d = cx.getImageData(0, 0, w, h).data;
+      function px(x, y) { var i = (y * w + x) * 4; return [d[i], d[i+1], d[i+2], d[i+3]]; }
+      function nearWhite(p) { return p[3] < 12 || (p[0] >= 248 && p[1] >= 248 && p[2] >= 248); }
+      function rowWhiteFrac(y) { var n = 0, t = 0;
+        for (var x = 0; x < w; x += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
+      function colWhiteFrac(x) { var n = 0, t = 0;
+        for (var y = 0; y < h; y += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
+      var keepRows = [], keepCols = [], y, x;
+      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.75) keepRows.push(y);
+      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.75) keepCols.push(x);
+      if (keepRows.length < h * 0.4) { keepRows = []; for (y = 0; y < h; y++) keepRows.push(y); }
+      if (keepCols.length < w * 0.4) { keepCols = []; for (x = 0; x < w; x++) keepCols.push(x); }
+      /* trim uniform dark/white edge frame (screenshot UI bar etc.) */
+      function rowUniform(yy) { var p0 = px(2, yy), n = 0, t = 0;
+        for (var xx = 0; xx < w; xx += 4) { t++; var p = px(xx, yy);
+          if (Math.abs(p[0]-p0[0]) < 14 && Math.abs(p[1]-p0[1]) < 14 && Math.abs(p[2]-p0[2]) < 14) n++; }
+        return n / t > 0.92; }
+      function colUniform(xx) { var p0 = px(xx, 2), n = 0, t = 0;
+        for (var yy = 0; yy < h; yy += 4) { t++; var p = px(xx, yy);
+          if (Math.abs(p[0]-p0[0]) < 14 && Math.abs(p[1]-p0[1]) < 14 && Math.abs(p[2]-p0[2]) < 14) n++; }
+        return n / t > 0.92; }
+      while (keepRows.length > h * 0.4 && rowUniform(keepRows[0])) keepRows.shift();
+      while (keepRows.length > h * 0.4 && rowUniform(keepRows[keepRows.length-1])) keepRows.pop();
+      while (keepCols.length > w * 0.4 && colUniform(keepCols[0])) keepCols.shift();
+      while (keepCols.length > w * 0.4 && colUniform(keepCols[keepCols.length-1])) keepCols.pop();
+      if (keepRows.length === h && keepCols.length === w) return null;
+      function segs(a) { var s = [], st = a[0], pr = a[0];
+        for (var i = 1; i < a.length; i++) { if (a[i] === pr + 1) pr = a[i];
+          else { s.push([st, pr]); st = pr = a[i]; } } s.push([st, pr]); return s; }
+      var oc = document.createElement("canvas");
+      oc.width = keepCols.length; oc.height = keepRows.length;
+      var octx = oc.getContext("2d"), dy = 0;
+      segs(keepRows).forEach(function (rs) { var dx = 0;
+        segs(keepCols).forEach(function (cs2) {
+          octx.drawImage(c, cs2[0], rs[0], cs2[1]-cs2[0]+1, rs[1]-rs[0]+1,
+                         dx, dy, cs2[1]-cs2[0]+1, rs[1]-rs[0]+1);
+          dx += cs2[1] - cs2[0] + 1; });
+        dy += rs[1] - rs[0] + 1; });
+      return { canvas: oc, left: keepCols[0], top: keepRows[0],
+               width: oc.width, height: oc.height, srcW: w, srcH: h,
+               removed: (h - keepRows.length) + (w - keepCols.length) };
+    } catch (e) { return null; }
+  }
+
   /* Trim a uniform near-white/transparent frame baked into the export
      (white artboard around a small photo) so it is not treated as the
      original. Only trims when a real frame exists on >=3 sides. */
@@ -274,7 +329,7 @@
       img.onload = function () {
         try {
           var srcImg = img;
-          var trimmed = trimWhiteFrame(img);
+          var trimmed = cleanExpandSource(img) || trimWhiteFrame(img);
           if (trimmed) {
             srcImg = trimmed.canvas;
             logStep("✓ Export-er sada frame trim korechi (" + trimmed.srcW + "×" + trimmed.srcH +
@@ -296,13 +351,10 @@
           var dw = geo.dw, dh = geo.dh, pl = geo.pl, pt = geo.pt;
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
-          /* bg: stretched copy fills corners; mirrored edges fill pads;
-             original centred at (pl,pt) — mask black area must match it */
-          ctx.drawImage(srcImg, 0, 0, tw, th);
-          ctx.save(); ctx.translate(pl + 2 * dw, pt); ctx.scale(-1, 1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(-1, 1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt + 2 * dh); ctx.scale(1, -1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
-          ctx.save(); ctx.translate(pl, pt); ctx.scale(1, -1); ctx.drawImage(srcImg, 0, 0, dw, dh); ctx.restore();
+          /* WHITE pad (v17.7.33): flux fills white area with new scene;
+             mirrored pad was preserved as duplicate/mirrored sofa etc.
+             Original centred at (pl,pt) — mask black area must match it */
+          ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tw, th);
           ctx.drawImage(srcImg, pl, pt, dw, dh);
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
@@ -340,7 +392,26 @@
                 var aw = ai.naturalWidth * cov, ah = ai.naturalHeight * cov;
                 cx.drawImage(ai, (outW - aw) / 2, (outH - ah) / 2, aw, ah);
                 var s = outW / tw;
-                cx.drawImage(srcImg, pl * s, pt * s, dw * s, dh * s);
+                /* feathered original paste — no hard seam / double edge */
+                var ow = Math.round(dw * s), oh = Math.round(dh * s);
+                var oc2 = document.createElement("canvas"); oc2.width = ow; oc2.height = oh;
+                var octx2 = oc2.getContext("2d");
+                octx2.drawImage(srcImg, 0, 0, ow, oh);
+                octx2.globalCompositeOperation = "destination-in";
+                var fe = Math.max(10, Math.round(Math.min(ow, oh) * 0.03));
+                var grad = octx2.createLinearGradient(0, 0, 0, oh);
+                grad.addColorStop(0, "rgba(0,0,0,0)");
+                grad.addColorStop(fe / oh, "rgba(0,0,0,1)");
+                grad.addColorStop(1 - fe / oh, "rgba(0,0,0,1)");
+                grad.addColorStop(1, "rgba(0,0,0,0)");
+                octx2.fillStyle = grad; octx2.fillRect(0, 0, ow, oh);
+                var grad2 = octx2.createLinearGradient(0, 0, ow, 0);
+                grad2.addColorStop(0, "rgba(0,0,0,0)");
+                grad2.addColorStop(fe / ow, "rgba(0,0,0,1)");
+                grad2.addColorStop(1 - fe / ow, "rgba(0,0,0,1)");
+                grad2.addColorStop(1, "rgba(0,0,0,0)");
+                octx2.fillStyle = grad2; octx2.fillRect(0, 0, ow, oh);
+                cx.drawImage(oc2, pl * s, pt * s);
                 var b64 = comp.toDataURL("image/png").split(",")[1];
                 if (geo.place && cs) {
                   var out = writeTempImage(b64, "design360n_muse_expand.png");
