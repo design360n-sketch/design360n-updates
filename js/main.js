@@ -1,6 +1,6 @@
-/* Design360n v2.93 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.94 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.93";
+  var PANEL_VERSION = "2.94";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1154,7 +1154,12 @@
   /* v2.91: strong default outpaint instruction sent in the prompt field
      itself, so quality does not depend on the undeployed worker prompt.
      Worker slices userPrompt to 300 chars: default first, user appended. */
-  var EXPAND_DEFAULT_PROMPT = "Fill ONLY blank/selected area, continuing same scene, light, colours and materials. Product, packaging, label, logo, text: keep identical, never redraw/replace/move product, no new text. No white band, seam, frame, duplicate furniture, watermark. Photorealistic.";
+  /* v2.94 CONNECTED + NO-INVENTED-FURNITURE prompt (298 chars, tested live
+     expand-debug6: positive "empty surface/foreground empty" wording beat
+     negative-only list — flux invented white chair backs + warped red
+     chairs with old prompt; final prompt gave plain connected floor,
+     flowers continuing above, no new furniture). */
+  var EXPAND_DEFAULT_PROMPT = "Outpaint blank area as empty surface seamlessly connected: plain floor/ceiling/wall/carpet, same perspective/material/light/colours, no seam/cracks/patterns. Foreground empty: NO new chairs/tables/furniture/objects/people, no duplicated/warped furniture. Edge flowers/lights continue. Product same.";
   function expandPrompt(userPrompt) {
     var u = (userPrompt || "").trim();
     var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
@@ -1851,8 +1856,8 @@
     }
     var userPrompt = $("genPrompt") ? ($("genPrompt").value || "").trim() : "";
     var finalPrompt = userPrompt
-      ? ("Fill only white/empty margins realistically: " + userPrompt + ". Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.")
-      : "Seamlessly expand and fill all white or empty margins/sidebars with ultra-realistic matching background texture and lighting. Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.";
+      ? ("Fill only white/empty margins as empty plain surface seamlessly connected to the photo: same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam, no cracks/patterns. Foreground stays completely empty: no new chairs, tables, furniture, objects or people, no duplicated/warped furniture. Edge-cut flowers/lights may continue. " + userPrompt + ". Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.")
+      : "Seamlessly expand and fill all white or empty margins/sidebars as empty plain surface connected to the photo: same perspective, floor/ceiling/wall planes, material, light and colours across the join, no visible seam, no cracks/patterns. Foreground stays completely empty: no new chairs, tables, furniture, objects or people, no duplicated/warped furniture. Edge-cut flowers/lights may continue. Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.";
 
     setStatus("Exporting canvas for Gemini AI…");
     cs.evalScript("auraExportTempCanvas()", function (res) {

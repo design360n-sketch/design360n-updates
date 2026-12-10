@@ -131,6 +131,49 @@
       if (logFn) logFn(msg); else if (statusEl) statusEl.textContent = msg;
     });
   }
+  /* v17.7.37: expandPrompt + expandBlankCheck were CALLED below but never
+     defined in WS (ReferenceError on expand) — added, mirroring PS.
+     Prompt = v2.94 connected/no-invented-furniture wording (298 chars,
+     worker slices userPrompt to 300; tested live expand-debug6). */
+  var EXPAND_DEFAULT_PROMPT = "Outpaint blank area as empty surface seamlessly connected: plain floor/ceiling/wall/carpet, same perspective/material/light/colours, no seam/cracks/patterns. Foreground empty: NO new chairs/tables/furniture/objects/people, no duplicated/warped furniture. Edge flowers/lights continue. Product same.";
+  function expandPrompt(userPrompt) {
+    var u = (userPrompt || "").trim();
+    var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
+    return p.slice(0, 300);
+  }
+  function expandBlankCheck(ai, tw, th, dw, dh, pl, pt, maskData) {
+    try {
+      var c = document.createElement("canvas"); c.width = tw; c.height = th;
+      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
+      var d = cx.getImageData(0, 0, tw, th).data;
+      var rowN = [], rowB = [], colN = [], colB = [], x, y, i;
+      for (y = 0; y < th; y++) { rowN.push(0); rowB.push(0); }
+      for (x = 0; x < tw; x++) { colN.push(0); colB.push(0); }
+      var n = 0, blank = 0;
+      for (y = 0; y < th; y += 2) for (x = 0; x < tw; x += 2) {
+        i = (y * tw + x) * 4;
+        var filled = maskData ? (maskData[i] > 128)
+          : !(x >= pl && x < pl + dw && y >= pt && y < pt + dh);
+        if (!filled) continue;
+        n++; rowN[y]++; colN[x]++;
+        if (d[i] >= 246 && d[i + 1] >= 246 && d[i + 2] >= 246) {
+          blank++; rowB[y]++; colB[x]++;
+        }
+      }
+      function maxBand(counts, blanks, minRun) {
+        var run = 0, best = 0, k;
+        for (k = 0; k < counts.length; k++) {
+          if (counts[k] >= 8 && blanks[k] / counts[k] >= 0.85) { run += 2; if (run > best) best = run; }
+          else run = 0;
+        }
+        return best >= minRun ? best : 0;
+      }
+      var frac = n ? blank / n : 0;
+      var band = Math.max(maxBand(rowN, rowB, Math.max(10, th * 0.02)),
+                          maxBand(colN, colB, Math.max(10, tw * 0.02)));
+      return { blank: frac > 0.4 || band > 0, frac: frac, band: band };
+    } catch (e) { return { blank: false, frac: 0, band: 0 }; }
+  }
   /* Expand geometry (v17.7.32): original keeps its full size, only the
      added area is AI. rect = selection bounds in pt [x0,yTop,x1,yBot]
      (Illustrator y-up). Returns pixel canvas geometry + expanded pt rect
