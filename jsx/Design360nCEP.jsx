@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.77";
+var DESIGN360N_VERSION = "2.82";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3403,6 +3403,63 @@ function auraExportTempCanvas() {
         return "PATH:" + tmpFile.fsName;
     } catch (e) {
         return "Error: Could not export canvas for AI — " + e.message;
+    }
+}
+
+
+/* Free AI Expand: export flattened canvas scaled to <=1024, report dims.
+   Returns "PATH:<file>|<exportW>|<exportH>|<docW>" */
+function auraExportExpandSource() {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document.";
+    try {
+        var docW = Math.round(doc.width.as("px"));
+        var tmpFile = new File(Folder.temp.fsName + "/design360n_expand_in.png");
+        if (tmpFile.exists) { try { tmpFile.remove(); } catch (e0) {} }
+        var copy = doc.duplicate("Design360n_EXP_TMP", true);
+        var ew = copy.width.as("px"), eh = copy.height.as("px");
+        try {
+            var maxDim = 1024;
+            if (ew > maxDim || eh > maxDim) {
+                var sc = maxDim / Math.max(ew, eh);
+                ew = Math.round(ew * sc); eh = Math.round(eh * sc);
+                copy.resizeImage(UnitValue(ew, "px"), UnitValue(eh, "px"), 72, ResampleMethod.BICUBIC);
+            }
+            if (typeof BitsPerChannelType !== "undefined") copy.bitsPerChannel = BitsPerChannelType.EIGHT;
+        } catch (eRs) {}
+        var opt = new PNGSaveOptions(); opt.compression = 4; opt.interlaced = false;
+        copy.saveAs(tmpFile, opt, true, Extension.LOWERCASE);
+        copy.close(SaveOptions.DONOTSAVECHANGES);
+        return "PATH:" + tmpFile.fsName + "|" + Math.round(ew) + "|" + Math.round(eh) + "|" + docW;
+    } catch (e) {
+        return "Error: Could not export canvas for AI Expand — " + e.message;
+    }
+}
+
+/* Free AI Expand: grow document canvas to target aspect ratio, anchored by dir.
+   Existing layers stay; placed AI result then fits the whole canvas. */
+function auraPrepareExpandCanvas(ratio, dir) {
+    var doc = needDoc();
+    if (!doc) return "Error: No open document.";
+    var oldU = app.preferences.rulerUnits;
+    app.preferences.rulerUnits = Units.PIXELS;
+    try {
+        var W = doc.width.as("px"), H = doc.height.as("px");
+        var cur = W / H, newW = W, newH = H;
+        if (ratio > cur) { newW = Math.round(H * ratio); }
+        else if (ratio < cur) { newH = Math.round(W / ratio); }
+        if (newW === W && newH === H) return "OK: canvas already matches";
+        var anchor = AnchorPosition.MIDDLECENTER;
+        if (dir === "left") anchor = AnchorPosition.MIDDLERIGHT;
+        else if (dir === "right") anchor = AnchorPosition.MIDDLELEFT;
+        else if (dir === "top") anchor = AnchorPosition.BOTTOMCENTER;
+        else if (dir === "bottom") anchor = AnchorPosition.TOPCENTER;
+        doc.resizeCanvas(UnitValue(newW, "px"), UnitValue(newH, "px"), anchor);
+        return "OK: canvas " + newW + "x" + newH;
+    } catch (e) {
+        return "Error: Canvas resize failed — " + e.message;
+    } finally {
+        try { app.preferences.rulerUnits = oldU; } catch (e2) {}
     }
 }
 

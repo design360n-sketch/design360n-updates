@@ -1,6 +1,6 @@
-/* Design360n v2.81 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.82 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.81";
+  var PANEL_VERSION = "2.82";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -863,6 +863,82 @@
 
 
 
+
+
+  /* ---- Free AI Expand (Cloudflare Workers AI inpainting via design360n-api, no key/billing) ---- */
+  if ($("runFreeAIExpand")) $("runFreeAIExpand").addEventListener("click", function () {
+    var dir = $ ("expandDir") ? $("expandDir").value : "all";
+    var addPx = parseInt($("expAddPx") ? $("expAddPx").value : "200", 10) || 200;
+    if (addPx < 20) addPx = 200;
+    var prompt = $ ("genPrompt") ? ($("genPrompt").value || "").trim() : "";
+    setStatus("Exporting canvas for Free AI Expand…");
+    cs.evalScript("auraExportExpandSource()", function (res) {
+      var s = (res == null) ? "" : String(res);
+      if (s.indexOf("PATH:") !== 0) { setStatus(s || "Error: Canvas export failed.", "err"); return; }
+      var parts = s.substring(5).split("|");
+      var inPath = parts[0].trim(), sw = parseInt(parts[1], 10), sh = parseInt(parts[2], 10);
+      var fsMod = null, osMod = null, pathMod = null;
+      try { fsMod = require("fs"); osMod = require("os"); pathMod = require("path"); } catch (eReq) {}
+      if (!fsMod) { setStatus("Error: CEP Node.js fs module unavailable.", "err"); return; }
+      var img = new Image();
+      img.onload = function () {
+        try {
+          /* pad amounts in exported-image pixels (export already <=1024) */
+          var pad = Math.round(addPx * (sw / Math.max(1, parseInt(parts[3], 10) || sw)));
+          pad = Math.max(24, Math.min(512, pad));
+          var pl = (dir === "left" || dir === "horiz" || dir === "all") ? (dir === "all" ? Math.round(pad/2) : pad) : 0;
+          var pr = (dir === "right" || dir === "horiz" || dir === "all") ? (dir === "all" ? pad - pl : pad) : 0;
+          var pt = (dir === "top" || dir === "vert" || dir === "all") ? (dir === "all" ? Math.round(pad/2) : pad) : 0;
+          var pb = (dir === "bottom" || dir === "vert" || dir === "all") ? (dir === "all" ? pad - pt : pad) : 0;
+          var tw = sw + pl + pr, th = sh + pt + pb;
+          var scale = Math.min(1, 1024 / Math.max(tw, th));
+          tw = Math.round(tw * scale); th = Math.round(th * scale);
+          pl = Math.round(pl * scale); pt = Math.round(pt * scale);
+          var dw = Math.round(sw * scale), dh = Math.round(sh * scale);
+          var c = document.createElement("canvas"); c.width = tw; c.height = th;
+          var ctx = c.getContext("2d");
+          /* edge-stretch fill so inpainting has colour context, then original on top */
+          ctx.drawImage(img, 0, 0, sw, sh, 0, 0, tw, th);
+          ctx.drawImage(img, 0, 0, sw, sh, pl, pt, dw, dh);
+          var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
+          var mctx = mc.getContext("2d");
+          mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
+          mctx.fillStyle = "#000000";
+          var inset = 6; /* repaint a 6px seam so edges blend */
+          mctx.fillRect(pl + inset, pt + inset, Math.max(1, dw - inset * 2), Math.max(1, dh - inset * 2));
+          var imageB64 = c.toDataURL("image/png").split(",")[1];
+          var maskB64 = mc.toDataURL("image/png").split(",")[1];
+          setStatus("Free AI expanding… (10-30 sec lagte pare)");
+          fetch("https://design360n-api.design360n.workers.dev/", {
+            method: "POST",
+            headers: { "Content-Type": "text/plain" },
+            body: JSON.stringify({ action: "aiExpand", image: imageB64, mask: maskB64, prompt: prompt, width: tw, height: th })
+          })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (!data || !data.ok || !data.image) {
+              setStatus("Error: " + ((data && data.error) || "Free AI busy, ektu pore try korun."), "err"); return;
+            }
+            var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
+            fsMod.writeFileSync(outPath, Buffer.from(data.image, "base64"));
+            var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+            var ratio = (tw / th).toFixed(5);
+            cs.evalScript('auraPrepareExpandCanvas(' + ratio + ', "' + dir + '")', function (r2) {
+              var s2 = (r2 == null) ? "" : String(r2);
+              if (s2.indexOf("OK") !== 0) { setStatus(s2 || "Error: Canvas resize failed.", "err"); return; }
+              run('auraPlaceTempAIResult("' + escOut + '", "Design360n Free AI Expand")', "Free AI Expand placed!");
+            });
+          })
+          .catch(function (err) { setStatus("Error: Network — " + err.message, "err"); });
+        } catch (e) { setStatus("Error: " + e.message, "err"); }
+      };
+      img.onerror = function () { setStatus("Error: Exported canvas load failed.", "err"); };
+      try {
+        var b64 = fsMod.readFileSync(inPath).toString("base64");
+        img.src = "data:image/png;base64," + b64;
+      } catch (eRd) { setStatus("Error: Could not read exported canvas: " + eRd.message, "err"); }
+    });
+  });
 
   /* ---- Gemini AI Extreme Expand / Fill (BYOK Free API Key via CEP Node.js + fetch) ---- */
   var gKeyInput = $("geminiApiKey");
