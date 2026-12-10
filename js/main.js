@@ -1,6 +1,6 @@
-/* Design360n v2.94 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.95 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.94";
+  var PANEL_VERSION = "2.95";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1160,6 +1160,20 @@
      chairs with old prompt; final prompt gave plain connected floor,
      flowers continuing above, no new furniture). */
   var EXPAND_DEFAULT_PROMPT = "Outpaint blank area as empty surface seamlessly connected: plain floor/ceiling/wall/carpet, same perspective/material/light/colours, no seam/cracks/patterns. Foreground empty: NO new chairs/tables/furniture/objects/people, no duplicated/warped furniture. Edge flowers/lights continue. Product same.";
+
+  /* v2.95 BIG-PIXEL expand (Noyon: chhoto pixel-e line ashe): canvas
+     max-dim adaptive 1280/1536/1920 by doc size (was fixed 1024, AI
+     layer upscaled -> soft + join line). Live-tested expand-debug7:
+     1280/1536/1920 all accepted by flux, ~8-10s, JPEG q95 payload
+     0.5-0.9M b64 (worker caps image 4M / refImage 2M). Dims multiple
+     of 16: flux snaps output to 16 (1224->1216), exact-size return
+     avoids resize shift at the join. */
+  function expandMaxDim(docMax) {
+    if (docMax > 2400) return 1920;
+    if (docMax > 1100) return 1536;
+    return 1280;
+  }
+  function expandDim16(v) { return Math.max(256, Math.round(v / 16) * 16); }
   function expandPrompt(userPrompt) {
     var u = (userPrompt || "").trim();
     var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
@@ -1261,26 +1275,27 @@
       }
       function toneDiff(om, am) { var d = [0, 0, 0], c;
         for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
-      var b = 20, x, y, i, c, d, wgt;
+      var sc = Math.max(tw, th) / 1024;
+      var b = Math.round(20 * sc), x, y, i, c, d, wgt;
       /* tone-match: pad pixels ONLY (y<pt, y>=pt+dh, x<pl, x>=pl+dw) */
       if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
                                  medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
-        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
+        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / (80 * sc));
           for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pt + dh < th) { d = toneDiff(medianBand(o, dw, 0, Math.max(0, dh - b), dw, dh),
                                  medianBand(a, tw, 0, pt + dh, tw, Math.min(th, pt + dh + b)));
-        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / 80);
+        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / (80 * sc));
           for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pl > 0) { d = toneDiff(medianBand(o, dw, 0, 0, Math.min(b, dw), dh),
                                  medianBand(a, tw, Math.max(0, pl - b), pt, pl, pt + dh));
-        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / 80);
+        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / (80 * sc));
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pl + dw < tw) { d = toneDiff(medianBand(o, dw, Math.max(0, dw - b), 0, dw, dh),
                                  medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
-        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
+        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / (80 * sc));
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
-      var guard = 2, f = 5;
+      var guard = Math.max(2, Math.round(2 * sc)), f = Math.max(5, Math.round(5 * sc));
       function distToRects(x, y) {
         var best = 1e9, r, dx, dy, dd;
         for (r = 0; r < rects.length; r++) {
@@ -1442,12 +1457,12 @@
             effW = Math.round(cleanedSrc.width * docW / cleanedSrc.srcW);
             effH = Math.round(cleanedSrc.height * docH / cleanedSrc.srcH);
           }
-          /* SEAM FIX: canvas max-dim exactly 1024 (flux reference = full
-             canvas, output = canvas size; old 512px ref + bigger output
-             made flux regenerate a shifted scene -> seam/duplicates) */
-          var inScale = 1024 / Math.max(finalW, finalH);
-          var tw = Math.max(256, Math.round(finalW * inScale / 8) * 8);
-          var th = Math.max(256, Math.round(finalH * inScale / 8) * 8);
+          /* SEAM FIX + v2.95 big pixels: canvas max-dim adaptive
+             1280/1536/1920 (flux reference = full canvas, output =
+             canvas size, dims multiple of 16 for exact-size return) */
+          var inScale = expandMaxDim(Math.max(finalW, finalH)) / Math.max(finalW, finalH);
+          var tw = expandDim16(finalW * inScale);
+          var th = expandDim16(finalH * inScale);
           var kx = tw / finalW, ky = th / finalH;
           var pl = Math.round((dpl + effL) * kx), pt = Math.round((dpt + effT) * ky);
           var dw = Math.max(8, Math.round(effW * kx)), dh = Math.max(8, Math.round(effH * ky));
@@ -1721,9 +1736,9 @@
       function bothLoaded() {
         if (++loaded < 2) return;
         try {
-          var inScale = 1024 / Math.max(docW, docH);
-          var tw = Math.max(256, Math.round(docW * inScale / 8) * 8);
-          var th = Math.max(256, Math.round(docH * inScale / 8) * 8);
+          var inScale = expandMaxDim(Math.max(docW, docH)) / Math.max(docW, docH);
+          var tw = expandDim16(docW * inScale);
+          var th = expandDim16(docH * inScale);
           var feather = Math.max(3, Math.round(Math.min(tw, th) * 0.008));
           /* v2.93: select-all / huge selection on enlarged canvas fills
              ONLY the edge-connected empty area; content stays exact. */

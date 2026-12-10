@@ -136,6 +136,16 @@
      Prompt = v2.94 connected/no-invented-furniture wording (298 chars,
      worker slices userPrompt to 300; tested live expand-debug6). */
   var EXPAND_DEFAULT_PROMPT = "Outpaint blank area as empty surface seamlessly connected: plain floor/ceiling/wall/carpet, same perspective/material/light/colours, no seam/cracks/patterns. Foreground empty: NO new chairs/tables/furniture/objects/people, no duplicated/warped furniture. Edge flowers/lights continue. Product same.";
+
+  /* v17.7.38 BIG-PIXEL expand (same as PS v2.95): adaptive canvas
+     max-dim 1280/1536/1920 by source size, dims multiple of 16
+     (flux snaps output to 16; exact-size return = no join shift).
+     Live-tested expand-debug7. */
+  function expandMaxDim(docMax) {
+    if (docMax > 2400) return 1920;
+    if (docMax > 1100) return 1536;
+    return 1280;
+  }
   function expandPrompt(userPrompt) {
     var u = (userPrompt || "").trim();
     var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
@@ -179,7 +189,8 @@
      (Illustrator y-up). Returns pixel canvas geometry + expanded pt rect
      the result must exactly cover when placed. */
   function museExpandGeometry(sw, sh, target, rect) {
-    /* SEAM FIX geometry: canvas max-dim 1024 at exact target ratio,
+    /* SEAM FIX geometry: canvas max-dim adaptive 1280/1536/1920
+       (v17.7.38 big pixels) at exact target ratio,
        original fills one axis EXACTLY (pad only on the other axis — old
        rounding left thin pad strips on both axes, so the feather cut a
        seam across untouched edges). Heightening puts 65% of pad on top
@@ -187,9 +198,9 @@
        part, so give it less area). Output size == canvas size, and the
        full canvas is the flux reference (old 512px ref + >=1024 output
        made flux regenerate a shifted scene -> seam/ghost duplicates). */
-    var tw, th;
-    if (target >= 1) { tw = 1024; th = Math.round(1024 / target / 8) * 8; }
-    else { th = 1024; tw = Math.round(1024 * target / 8) * 8; }
+    var tw, th, MD = expandMaxDim(Math.max(sw, sh));
+    if (target >= 1) { tw = MD; th = Math.max(256, Math.round(MD / target / 16) * 16); }
+    else { th = MD; tw = Math.max(256, Math.round(MD * target / 16) * 16); }
     var dw, dh, pl = 0, pt = 0;
     if (target > sw / sh) { dh = th; dw = Math.round(sw * th / sh); pl = Math.round((tw - dw) / 2); }
     else { dw = tw; dh = Math.round(sh * tw / sw); pt = Math.round((th - dh) * 0.65); }
@@ -239,26 +250,27 @@
       }
       function toneDiff(om, am) { var d = [0, 0, 0], c;
         for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
-      var b = 20, x, y, i, c, d, wgt;
+      var sc = Math.max(tw, th) / 1024;
+      var b = Math.round(20 * sc), x, y, i, c, d, wgt;
       /* tone-match: pad pixels ONLY (y<pt, y>=pt+dh, x<pl, x>=pl+dw) */
       if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
                                  medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
-        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
+        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / (80 * sc));
           for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pt + dh < th) { d = toneDiff(medianBand(o, dw, 0, Math.max(0, dh - b), dw, dh),
                                  medianBand(a, tw, 0, pt + dh, tw, Math.min(th, pt + dh + b)));
-        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / 80);
+        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / (80 * sc));
           for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pl > 0) { d = toneDiff(medianBand(o, dw, 0, 0, Math.min(b, dw), dh),
                                  medianBand(a, tw, Math.max(0, pl - b), pt, pl, pt + dh));
-        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / 80);
+        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / (80 * sc));
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       if (pl + dw < tw) { d = toneDiff(medianBand(o, dw, Math.max(0, dw - b), 0, dw, dh),
                                  medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
-        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
+        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / (80 * sc));
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
       var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
-      var guard = 2, f = 5;
+      var guard = Math.max(2, Math.round(2 * sc)), f = Math.max(5, Math.round(5 * sc));
       function distToRects(x, y) {
         var best = 1e9, r, dx, dy, dd;
         for (r = 0; r < rects.length; r++) {
