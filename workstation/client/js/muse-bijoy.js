@@ -54,7 +54,7 @@
       .catch(function () { cb(null); });
   }
 
-  /* ---- Muse engine routing (17.7.39): Muse key / Free Bridge / Free AI ---- */
+  /* ---- Muse engine routing (17.7.40): Muse key / Free Bridge / Free AI ---- */
   function museEngine() {
     var el = $("wsMuseEngine"), v = el ? el.value : "";
     if (!v) { try { v = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) { v = "bridge"; } }
@@ -112,7 +112,7 @@
       if (opts.onStatus) opts.onStatus("Muse-er kache pathano hoyeche (Free Bridge) — wait korun…");
       var tries = 0;
       (function poll() {
-        if (++tries > 144) { cb({ ok: false, code: "bridge_timeout",
+        if (++tries > 240) { cb({ ok: false, code: "bridge_timeout",
           error: "Muse Bridge-e somoy beshi lagche — kichukkhon pore abar try korun ba Free AI use korun." }); return; }
         setTimeout(function () {
           musePost({ action: "museJobStatus", jobId: d.jobId }, function (st) {
@@ -124,7 +124,7 @@
             }
             poll();
           });
-        }, 5000);
+        }, 3000);
       })();
     });
   }
@@ -279,7 +279,7 @@
      (flux snaps output to 16; exact-size return = no join shift).
      Live-tested expand-debug7. */
   function expandMaxDim(docMax) {
-    if (docMax > 2400) return 1920;
+    if (docMax > 2400) return 1536; // bridge speed cap
     if (docMax > 1100) return 1536;
     return 1280;
   }

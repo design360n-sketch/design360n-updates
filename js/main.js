@@ -1,6 +1,6 @@
-/* Design360n v2.96 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.97 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.96";
+  var PANEL_VERSION = "2.97";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -968,7 +968,7 @@
       setStatus("Muse-er kache pathano hoyeche (Free Bridge) — Muse kaj korche, wait korun…");
       var tries = 0;
       (function poll() {
-        if (++tries > 144) { cb({ ok: false, code: "bridge_timeout",
+        if (++tries > 240) { cb({ ok: false, code: "bridge_timeout",
           error: "Muse Bridge-e somoy beshi lagche — job queue-te ache, kichukkhon pore abar try korun ba Free AI use korun." }); return; }
         setTimeout(function () {
           musePost({ action: "museJobStatus", jobId: d.jobId }, function (st) {
@@ -978,10 +978,10 @@
             if (st && st.ok && st.status === "failed") {
               cb({ ok: false, code: "bridge_failed", error: "Muse Bridge job fail: " + (st.error || "") }); return;
             }
-            if (tries % 6 === 0) setStatus("Muse kaj korche (Free Bridge)… " + Math.round(tries * 5 / 60 * 10) / 10 + " min hoyeche, wait korun…");
+            if (tries % 6 === 0) setStatus("Muse kaj korche (Free Bridge)… " + Math.round(tries * 3 / 60 * 10) / 10 + " min hoyeche, wait korun…");
             poll();
           });
-        }, 5000);
+        }, 3000);
       })();
     });
   }
@@ -1301,7 +1301,7 @@
      of 16: flux snaps output to 16 (1224->1216), exact-size return
      avoids resize shift at the join. */
   function expandMaxDim(docMax) {
-    if (docMax > 2400) return 1920;
+    if (docMax > 2400) return 1536; // bridge speed cap
     if (docMax > 1100) return 1536;
     return 1280;
   }
