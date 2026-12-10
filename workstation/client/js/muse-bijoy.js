@@ -136,31 +136,123 @@
      (Illustrator y-up). Returns pixel canvas geometry + expanded pt rect
      the result must exactly cover when placed. */
   function museExpandGeometry(sw, sh, target, rect) {
-    var cur = sw / sh, finalW, finalH;
-    if (target > cur) { finalH = sh; finalW = Math.round(sh * target); }
-    else { finalW = sw; finalH = Math.round(sw / target); }
-    var inScale = Math.min(1, 1280 / Math.max(finalW, finalH));
-    var tw = Math.max(64, Math.round(finalW * inScale / 8) * 8);
-    var th = Math.max(64, Math.round(finalH * inScale / 8) * 8);
-    /* keep exact target ratio after /8 rounding (no 256px floor distortion) */
-    if (target >= 1) th = Math.max(64, Math.round(tw / target / 8) * 8);
-    else tw = Math.max(64, Math.round(th * target / 8) * 8);
-    var k = Math.min(tw / finalW, th / finalH);
-    var dw = Math.round(sw * k), dh = Math.round(sh * k);
-    var pl = Math.round((tw - dw) / 2), pt = Math.round((th - dh) / 2);
-    var outW = Math.min(1920, Math.max(1024, finalW));
-    var outH = Math.round(outW / target / 8) * 8;
-    if (outH > 1920) { outH = 1920; outW = Math.round(outH * target / 8) * 8; }
+    /* SEAM FIX geometry: canvas max-dim 1024 at exact target ratio,
+       original fills one axis EXACTLY (pad only on the other axis — old
+       rounding left thin pad strips on both axes, so the feather cut a
+       seam across untouched edges). Heightening puts 65% of pad on top
+       (ceiling/flowers invent cleanly; foreground floor is the hard
+       part, so give it less area). Output size == canvas size, and the
+       full canvas is the flux reference (old 512px ref + >=1024 output
+       made flux regenerate a shifted scene -> seam/ghost duplicates). */
+    var tw, th;
+    if (target >= 1) { tw = 1024; th = Math.round(1024 / target / 8) * 8; }
+    else { th = 1024; tw = Math.round(1024 * target / 8) * 8; }
+    var dw, dh, pl = 0, pt = 0;
+    if (target > sw / sh) { dh = th; dw = Math.round(sw * th / sh); pl = Math.round((tw - dw) / 2); }
+    else { dw = tw; dh = Math.round(sh * tw / sw); pt = Math.round((th - dh) * 0.65); }
     var place = null;
     if (rect && rect.length === 4 && rect[2] > rect[0] && rect[1] > rect[3]) {
       var rw = rect[2] - rect[0], rh = rect[1] - rect[3], pw, ph;
       if (target > rw / rh) { ph = rh; pw = rh * target; }
       else { pw = rw; ph = rw / target; }
-      place = { left: (rect[0] + rect[2]) / 2 - pw / 2,
-                top: (rect[1] + rect[3]) / 2 + ph / 2, width: pw, height: ph };
+      /* frame positioned so the original sits at (pl/tw, pt/th) inside it */
+      place = { left: rect[0] - pw * pl / tw,
+                top: rect[1] + ph * pt / th, width: pw, height: ph };
     }
-    return { finalW: finalW, finalH: finalH, tw: tw, th: th, dw: dw, dh: dh,
-             pl: pl, pt: pt, outW: outW, outH: outH, place: place };
+    return { tw: tw, th: th, dw: dw, dh: dh, pl: pl, pt: pt,
+             outW: tw, outH: th, place: place };
+  }
+
+
+
+  /* Expand composite (SEAM FIX): AI canvas is exactly tw x th with the
+     original at (pl,pt) sized dw x dh. Tone-match the expanded area to
+     the original edge medians (capped, decaying away from the edge) and
+     feather ONLY inside original edges that were actually expanded —
+     feathering all four edges (old code) blended the AI's regenerated
+     scene over the untouched edges and produced the visible seam line
+     across carpet/floor plus ghost/duplicate furniture. holeOnly=true
+     (Photoshop): return the AI layer with an alpha hole so the full-res
+     original below shows through. */
+  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly) {
+    var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
+    var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(ai, 0, 0, tw, th);
+    var oc = document.createElement("canvas"); oc.width = dw; oc.height = dh;
+    oc.getContext("2d").drawImage(srcImg, 0, 0, dw, dh);
+    try {
+      var A = cx.getImageData(0, 0, tw, th);
+      var O = oc.getContext("2d").getImageData(0, 0, dw, dh);
+      var a = A.data, o = O.data;
+      function medianBand(data, w, x0, y0, x1, y1) {
+        var hist = [[], [], []], c, i, x, y, n = 0;
+        for (c = 0; c < 3; c++) { hist[c] = new Array(256); for (i = 0; i < 256; i++) hist[c][i] = 0; }
+        for (y = y0; y < y1; y += 2) for (x = x0; x < x1; x += 2) {
+          i = (y * w + x) * 4; for (c = 0; c < 3; c++) hist[c][data[i + c]]++; n++;
+        }
+        var med = [0, 0, 0];
+        for (c = 0; c < 3; c++) { var acc = 0;
+          for (i = 0; i < 256; i++) { acc += hist[c][i]; if (acc >= n / 2) { med[c] = i; break; } } }
+        return med;
+      }
+      function toneDiff(om, am) { var d = [0, 0, 0], c;
+        for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
+      var b = 20, x, y, i, c, d, wgt;
+      if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
+                                 medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
+        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
+          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pt + dh < th) { d = toneDiff(medianBand(o, dw, 0, Math.max(0, dh - b), dw, dh),
+                                 medianBand(a, tw, 0, pt + dh, tw, Math.min(th, pt + dh + b)));
+        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / 80);
+          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pl > 0) { d = toneDiff(medianBand(o, dw, 0, 0, Math.min(b, dw), dh),
+                                 medianBand(a, tw, Math.max(0, pl - b), pt, pl, pt + dh));
+        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / 80);
+          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pl + dw < tw) { d = toneDiff(medianBand(o, dw, Math.max(0, dw - b), 0, dw, dh),
+                                 medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
+        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
+          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      var pads = [];
+      if (pt > 0) pads.push(pt); if (pt + dh < th) pads.push(th - pt - dh);
+      if (pl > 0) pads.push(pl); if (pl + dw < tw) pads.push(tw - pl - dw);
+      var minPad = pads.length ? Math.min.apply(null, pads) : 0;
+      var f = Math.round(Math.max(16, Math.min(48, Math.min(dw, dh) * 0.07)));
+      if (minPad > 0) f = Math.min(f, Math.max(12, Math.round(minPad * 0.9)));
+      for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
+        i = (y * tw + x) * 4;
+        var alpha = 0;
+        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
+          alpha = 1;
+          if (pt > 0 && y - pt < f) alpha = Math.min(alpha, (y - pt + 1) / (f + 1));
+          if (pt + dh < th && pt + dh - 1 - y < f) alpha = Math.min(alpha, (pt + dh - y) / (f + 1));
+          if (pl > 0 && x - pl < f) alpha = Math.min(alpha, (x - pl + 1) / (f + 1));
+          if (pl + dw < tw && pl + dw - 1 - x < f) alpha = Math.min(alpha, (pl + dw - x) / (f + 1));
+        }
+        if (holeOnly) { a[i + 3] = Math.round(255 * (1 - alpha)); }
+        else if (alpha > 0) { var oi = ((y - pt) * dw + (x - pl)) * 4;
+          for (c = 0; c < 3; c++) a[i + c] = a[i + c] * (1 - alpha) + o[oi + c] * alpha;
+          a[i + 3] = 255; }
+      }
+      cx.putImageData(A, 0, 0);
+    } catch (e) {}
+    return comp;
+  }
+  /* Fraction of the expanded (pad) area the model left near-white blank;
+     >0.45 means it failed to fill — caller retries once. */
+  function expandBlankFrac(ai, tw, th, dw, dh, pl, pt) {
+    try {
+      var c = document.createElement("canvas"); c.width = tw; c.height = th;
+      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
+      var d = cx.getImageData(0, 0, tw, th).data, n = 0, blank = 0, x, y, i;
+      for (y = 0; y < th; y += 3) for (x = 0; x < tw; x += 3) {
+        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) continue;
+        i = (y * tw + x) * 4; n++;
+        if (d[i] >= 248 && d[i + 1] >= 248 && d[i + 2] >= 248) blank++;
+      }
+      return n ? blank / n : 0;
+    } catch (e) { return 0; }
   }
 
   /* Clean expand source (v17.7.33): remove internal uniform white bands
@@ -347,7 +439,7 @@
           var cur = sw / sh;
           if (Math.abs(cur - target) < 0.01) { fail("Image already " + ratio + " ratio-te ache — onno ratio select korun."); return; }
           var geo = museExpandGeometry(sw, sh, target, selRect);
-          var finalW = geo.finalW, finalH = geo.finalH, tw = geo.tw, th = geo.th;
+          var tw = geo.tw, th = geo.th;
           var dw = geo.dw, dh = geo.dh, pl = geo.pl, pt = geo.pt;
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
@@ -360,21 +452,18 @@
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
           mctx.fillStyle = "#000000";
-          mctx.fillRect(pl + 8, pt + 8, Math.max(1, dw - 16), Math.max(1, dh - 16));
-          var refScale = Math.min(1, 512 / Math.max(tw, th));
-          var rc = document.createElement("canvas");
-          rc.width = Math.round(tw * refScale); rc.height = Math.round(th * refScale);
-          rc.getContext("2d").drawImage(c, 0, 0, rc.width, rc.height);
+          mctx.fillRect(pl + 4, pt + 4, Math.max(1, dw - 8), Math.max(1, dh - 8));
           var outW = geo.outW, outH = geo.outH;
           logStep("2/4 Canvas ready (" + tw + "×" + th + ") — 3/4 Muse expand korche (" + ratio + ")… 15-45 sec lagte pare");
+          var canvasB64 = c.toDataURL("image/jpeg", 0.95).split(",")[1];
+          (function attemptExpand(retried) {
           musePost({ action: "aiExpand",
-            image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
-            refImage: rc.toDataURL("image/jpeg", 0.92).split(",")[1],
+            image: canvasB64, refImage: canvasB64,
             mask: mc.toDataURL("image/png").split(",")[1],
             prompt: prompt, width: tw, height: th, outWidth: outW, outHeight: outH
           }, function (d) {
-            btn.disabled = false;
             if (!d || !d.ok || !d.image) {
+              btn.disabled = false;
               logStep("⚠ Expand hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.");
               return;
             }
@@ -382,36 +471,12 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                /* composite at EXACT target ratio: AI cover-cropped to fill
-                   (model may return another ratio — never stretch, no
-                   white frame), original back on top at full relative size */
-                var comp = document.createElement("canvas");
-                comp.width = outW; comp.height = outH;
-                var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
-                var cov = Math.max(outW / ai.naturalWidth, outH / ai.naturalHeight);
-                var aw = ai.naturalWidth * cov, ah = ai.naturalHeight * cov;
-                cx.drawImage(ai, (outW - aw) / 2, (outH - ah) / 2, aw, ah);
-                var s = outW / tw;
-                /* feathered original paste — no hard seam / double edge */
-                var ow = Math.round(dw * s), oh = Math.round(dh * s);
-                var oc2 = document.createElement("canvas"); oc2.width = ow; oc2.height = oh;
-                var octx2 = oc2.getContext("2d");
-                octx2.drawImage(srcImg, 0, 0, ow, oh);
-                octx2.globalCompositeOperation = "destination-in";
-                var fe = Math.max(10, Math.round(Math.min(ow, oh) * 0.03));
-                var grad = octx2.createLinearGradient(0, 0, 0, oh);
-                grad.addColorStop(0, "rgba(0,0,0,0)");
-                grad.addColorStop(fe / oh, "rgba(0,0,0,1)");
-                grad.addColorStop(1 - fe / oh, "rgba(0,0,0,1)");
-                grad.addColorStop(1, "rgba(0,0,0,0)");
-                octx2.fillStyle = grad; octx2.fillRect(0, 0, ow, oh);
-                var grad2 = octx2.createLinearGradient(0, 0, ow, 0);
-                grad2.addColorStop(0, "rgba(0,0,0,0)");
-                grad2.addColorStop(fe / ow, "rgba(0,0,0,1)");
-                grad2.addColorStop(1 - fe / ow, "rgba(0,0,0,1)");
-                grad2.addColorStop(1, "rgba(0,0,0,0)");
-                octx2.fillStyle = grad2; octx2.fillRect(0, 0, ow, oh);
-                cx.drawImage(oc2, pl * s, pt * s);
+                if (!retried && expandBlankFrac(ai, tw, th, dw, dh, pl, pt) > 0.45) {
+                  logStep("AI sada band rekhe diyeche — abar try korchi…");
+                  attemptExpand(true); return;
+                }
+                btn.disabled = false;
+                var comp = expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, false);
                 var b64 = comp.toDataURL("image/png").split(",")[1];
                 if (geo.place && cs) {
                   var out = writeTempImage(b64, "design360n_muse_expand.png");
@@ -424,11 +489,12 @@
                 } else {
                   placeMuseImage(b64, "Muse AI Expand " + ratio, st, logStep);
                 }
-              } catch (eC) { if (st) st.textContent = "Error: Result sajate problem — " + eC.message; }
+              } catch (eC) { btn.disabled = false; if (st) st.textContent = "Error: Result sajate problem — " + eC.message; }
             };
-            ai.onerror = function () { logStep("⚠ AI result load hoyni — abar try korun."); };
+            ai.onerror = function () { btn.disabled = false; logStep("⚠ AI result load hoyni — abar try korun."); };
             ai.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
           });
+          })(false);
         } catch (e) { fail("Error: " + e.message); }
       };
       img.onerror = function () { fail("Error: Exported image load hoyni (" + inPath + ")."); };

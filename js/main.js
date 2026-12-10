@@ -1,6 +1,6 @@
-/* Design360n v2.89 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.90 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.89";
+  var PANEL_VERSION = "2.90";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1042,6 +1042,97 @@
   });
 
 
+
+  /* Expand composite (SEAM FIX): AI canvas is exactly tw x th with the
+     original at (pl,pt) sized dw x dh. Tone-match the expanded area to
+     the original edge medians (capped, decaying away from the edge) and
+     feather ONLY inside original edges that were actually expanded —
+     feathering all four edges (old code) blended the AI's regenerated
+     scene over the untouched edges and produced the visible seam line
+     across carpet/floor plus ghost/duplicate furniture. holeOnly=true
+     (Photoshop): return the AI layer with an alpha hole so the full-res
+     original below shows through. */
+  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly) {
+    var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
+    var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(ai, 0, 0, tw, th);
+    var oc = document.createElement("canvas"); oc.width = dw; oc.height = dh;
+    oc.getContext("2d").drawImage(srcImg, 0, 0, dw, dh);
+    try {
+      var A = cx.getImageData(0, 0, tw, th);
+      var O = oc.getContext("2d").getImageData(0, 0, dw, dh);
+      var a = A.data, o = O.data;
+      function medianBand(data, w, x0, y0, x1, y1) {
+        var hist = [[], [], []], c, i, x, y, n = 0;
+        for (c = 0; c < 3; c++) { hist[c] = new Array(256); for (i = 0; i < 256; i++) hist[c][i] = 0; }
+        for (y = y0; y < y1; y += 2) for (x = x0; x < x1; x += 2) {
+          i = (y * w + x) * 4; for (c = 0; c < 3; c++) hist[c][data[i + c]]++; n++;
+        }
+        var med = [0, 0, 0];
+        for (c = 0; c < 3; c++) { var acc = 0;
+          for (i = 0; i < 256; i++) { acc += hist[c][i]; if (acc >= n / 2) { med[c] = i; break; } } }
+        return med;
+      }
+      function toneDiff(om, am) { var d = [0, 0, 0], c;
+        for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
+      var b = 20, x, y, i, c, d, wgt;
+      if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
+                                 medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
+        for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
+          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pt + dh < th) { d = toneDiff(medianBand(o, dw, 0, Math.max(0, dh - b), dw, dh),
+                                 medianBand(a, tw, 0, pt + dh, tw, Math.min(th, pt + dh + b)));
+        for (y = pt + dh; y < th; y++) { wgt = Math.exp(-(y - pt - dh) / 80);
+          for (x = 0; x < tw; x++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pl > 0) { d = toneDiff(medianBand(o, dw, 0, 0, Math.min(b, dw), dh),
+                                 medianBand(a, tw, Math.max(0, pl - b), pt, pl, pt + dh));
+        for (x = 0; x < pl; x++) { wgt = Math.exp(-(pl - 1 - x) / 80);
+          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      if (pl + dw < tw) { d = toneDiff(medianBand(o, dw, Math.max(0, dw - b), 0, dw, dh),
+                                 medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
+        for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
+          for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
+      var pads = [];
+      if (pt > 0) pads.push(pt); if (pt + dh < th) pads.push(th - pt - dh);
+      if (pl > 0) pads.push(pl); if (pl + dw < tw) pads.push(tw - pl - dw);
+      var minPad = pads.length ? Math.min.apply(null, pads) : 0;
+      var f = Math.round(Math.max(16, Math.min(48, Math.min(dw, dh) * 0.07)));
+      if (minPad > 0) f = Math.min(f, Math.max(12, Math.round(minPad * 0.9)));
+      for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
+        i = (y * tw + x) * 4;
+        var alpha = 0;
+        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
+          alpha = 1;
+          if (pt > 0 && y - pt < f) alpha = Math.min(alpha, (y - pt + 1) / (f + 1));
+          if (pt + dh < th && pt + dh - 1 - y < f) alpha = Math.min(alpha, (pt + dh - y) / (f + 1));
+          if (pl > 0 && x - pl < f) alpha = Math.min(alpha, (x - pl + 1) / (f + 1));
+          if (pl + dw < tw && pl + dw - 1 - x < f) alpha = Math.min(alpha, (pl + dw - x) / (f + 1));
+        }
+        if (holeOnly) { a[i + 3] = Math.round(255 * (1 - alpha)); }
+        else if (alpha > 0) { var oi = ((y - pt) * dw + (x - pl)) * 4;
+          for (c = 0; c < 3; c++) a[i + c] = a[i + c] * (1 - alpha) + o[oi + c] * alpha;
+          a[i + 3] = 255; }
+      }
+      cx.putImageData(A, 0, 0);
+    } catch (e) {}
+    return comp;
+  }
+  /* Fraction of the expanded (pad) area the model left near-white blank;
+     >0.45 means it failed to fill — caller retries once. */
+  function expandBlankFrac(ai, tw, th, dw, dh, pl, pt) {
+    try {
+      var c = document.createElement("canvas"); c.width = tw; c.height = th;
+      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
+      var d = cx.getImageData(0, 0, tw, th).data, n = 0, blank = 0, x, y, i;
+      for (y = 0; y < th; y += 3) for (x = 0; x < tw; x += 3) {
+        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) continue;
+        i = (y * tw + x) * 4; n++;
+        if (d[i] >= 248 && d[i + 1] >= 248 && d[i + 2] >= 248) blank++;
+      }
+      return n ? blank / n : 0;
+    } catch (e) { return 0; }
+  }
+
   /* Clean expand source (v2.89): remove internal uniform white bands
      (previous bad expand / screenshot) by stitching, trim uniform edge
      frame (white or dark UI bar) on ANY side. Returns {canvas,left,top,
@@ -1129,10 +1220,12 @@
           else if (dir === "top") dpt = addPx;
           else if (dir === "bottom") dpb = addPx;
           else if (dir === "horiz") { dpl = addPx; dpr = addPx; }
-          else if (dir === "vert") { dpt = addPx; dpb = addPx; }
+          else if (dir === "vert") { dpt = Math.round(addPx * 2 * 0.65); dpb = addPx * 2 - dpt; }
           var finalW = docW + dpl + dpr, finalH = docH + dpt + dpb;
-          /* AI input: padded canvas at largest size <=1280 (model context) */
-          var inScale = Math.min(1, 1280 / Math.max(finalW, finalH));
+          /* SEAM FIX: canvas max-dim exactly 1024 (flux reference = full
+             canvas, output = canvas size; old 512px ref + bigger output
+             made flux regenerate a shifted scene -> seam/duplicates) */
+          var inScale = 1024 / Math.max(finalW, finalH);
           var tw = Math.max(256, Math.round(finalW * inScale / 8) * 8);
           var th = Math.max(256, Math.round(finalH * inScale / 8) * 8);
           var kx = tw / finalW, ky = th / finalH;
@@ -1148,24 +1241,15 @@
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
           mctx.fillStyle = "#000000";
-          var inset = 8;
+          var inset = 4;
           mctx.fillRect(pl + inset, pt + inset, Math.max(1, dw - inset * 2), Math.max(1, dh - inset * 2));
-          /* flux reference must be <=512: separate small copy */
-          var refScale = Math.min(1, 512 / Math.max(tw, th));
-          var rc = document.createElement("canvas");
-          rc.width = Math.round(tw * refScale); rc.height = Math.round(th * refScale);
-          rc.getContext("2d").drawImage(c, 0, 0, rc.width, rc.height);
-          /* request LARGE output (up to 1920) so result is not upscaled blur */
-          var outScale = Math.min(1920 / Math.max(finalW, finalH), 2);
-          var outW = Math.round(finalW * Math.min(1, outScale) / 8) * 8;
-          var outH = Math.round(finalH * Math.min(1, outScale) / 8) * 8;
-          if (Math.max(outW, outH) < 1024) { var up = 1024 / Math.max(outW, outH); outW = Math.round(outW*up/8)*8; outH = Math.round(outH*up/8)*8; }
+          var outW = tw, outH = th;
           setStatus("Free AI expanding (sharp HD)… 15-45 sec lagte pare");
           fetch(MUSE_API, {
             method: "POST", headers: { "Content-Type": "text/plain" },
             body: JSON.stringify({ action: "aiExpand",
               image: c.toDataURL("image/jpeg", 0.95).split(",")[1],
-              refImage: rc.toDataURL("image/jpeg", 0.92).split(",")[1],
+              refImage: c.toDataURL("image/jpeg", 0.95).split(",")[1],
               mask: mc.toDataURL("image/png").split(",")[1],
               prompt: prompt, width: tw, height: th, outWidth: outW, outHeight: outH })
           })
@@ -1178,30 +1262,18 @@
             var ai = new Image();
             ai.onload = function () {
               try {
-                /* composite at EXACT requested ratio (v2.89): AI cover-cropped
-                   to fill outW x outH (model may return another ratio — never
-                   stretch/misplace the hole), sharpen, then punch feathered
-                   hole where original is — original layers stay full-res below */
-                var comp = document.createElement("canvas");
-                comp.width = outW; comp.height = outH;
-                var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
-                var cov = Math.max(outW / ai.naturalWidth, outH / ai.naturalHeight);
-                var aw = ai.naturalWidth * cov, ah = ai.naturalHeight * cov;
-                try { cx.filter = "contrast(1.06) saturate(1.05)"; } catch (eF) {}
-                cx.drawImage(ai, (outW - aw) / 2, (outH - ah) / 2, aw, ah);
-                try { cx.filter = "none"; } catch (eF2) {}
-                sharpenCanvas(comp, 0.55);
-                var sx = comp.width / tw, sy = comp.height / th;
-                var hx = pl * sx, hy = pt * sy, hw = dw * sx, hh = dh * sy;
-                var feather = Math.max(8, Math.round(Math.min(hw, hh) * 0.02));
-                cx.globalCompositeOperation = "destination-out";
-                var hole = document.createElement("canvas"); hole.width = comp.width; hole.height = comp.height;
-                var hctx = hole.getContext("2d");
-                hctx.fillStyle = "#000"; hctx.fillRect(hx + feather, hy + feather, hw - feather*2, hh - feather*2);
-                try { hctx.filter = "blur(" + feather + "px)"; } catch (eB) {}
-                hctx.drawImage(hole, 0, 0);
-                cx.drawImage(hole, 0, 0);
-                cx.globalCompositeOperation = "source-over";
+                /* SEAM FIX composite: tone-matched AI layer with alpha hole
+                   feathered ONLY on expanded edges; no cover-crop, no
+                   contrast/sharpen on AI only (that shifted its tone vs
+                   the original and drew the seam line). Original layers
+                   stay full-res below the hole. */
+                if (expandBlankFrac(ai, tw, th, dw, dh, pl, pt) > 0.45 &&
+                    Date.now() - (window.__d360ExpRetry || 0) > 60000) {
+                  window.__d360ExpRetry = Date.now();
+                  setStatus("AI sada band rekhe diyeche — abar try korchi…");
+                  btn.disabled = false; btn.click(); return;
+                }
+                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true);
                 var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
                 fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
                 var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
