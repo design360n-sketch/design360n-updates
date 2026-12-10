@@ -1,6 +1,6 @@
-/* Design360n v2.92 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.93 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.92";
+  var PANEL_VERSION = "2.93";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1624,6 +1624,73 @@
     octx.putImageData(A, 0, 0);
     return out;
   }
+
+  /* v2.93 SELECT-ALL EXPAND: Noyon's natural workflow is enlarge canvas,
+     Ctrl+A (select whole canvas), Selection Expand — empty white top/bottom
+     must fill, photo/product/text in the middle must stay pixel-exact.
+     Effective fill = EMPTY area inside selection only. Empty = transparent
+     or near-white pixels EDGE-CONNECTED to the canvas border (flood fill),
+     so interior white (white label, white text bg inside the photo) is
+     content and is never eaten. Disjoint regions (top+bottom) fill in one
+     operation because the mask simply contains both. */
+  function effectiveFillMask(compImg, maskImg, tw, th) {
+    var cc = document.createElement("canvas"); cc.width = tw; cc.height = th;
+    cc.getContext("2d").drawImage(compImg, 0, 0, tw, th);
+    var mc0 = document.createElement("canvas"); mc0.width = tw; mc0.height = th;
+    mc0.getContext("2d").drawImage(maskImg, 0, 0, tw, th);
+    var cd = cc.getContext("2d").getImageData(0, 0, tw, th).data;
+    var md = mc0.getContext("2d").getImageData(0, 0, tw, th).data;
+    var N = tw * th, sel = new Uint8Array(N), cand = new Uint8Array(N);
+    var empty = new Uint8Array(N), i, x, y, selN = 0;
+    for (i = 0; i < N; i++) {
+      var j = i * 4;
+      sel[i] = md[j] > 128 ? 1 : 0;
+      if (sel[i]) selN++;
+      cand[i] = (sel[i] && (cd[j + 3] < 12 ||
+        (cd[j] >= 246 && cd[j + 1] >= 246 && cd[j + 2] >= 246))) ? 1 : 0;
+    }
+    /* flood fill from canvas border (2px tolerance for inset selections) */
+    var queue = [];
+    for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
+      if (x > 1 && x < tw - 2 && y > 1 && y < th - 2) continue;
+      i = y * tw + x;
+      if (cand[i] && !empty[i]) { empty[i] = 1; queue.push(i); }
+    }
+    var head = 0, emptyN = 0;
+    while (head < queue.length) {
+      i = queue[head++]; emptyN++; x = i % tw; y = (i - x) / tw;
+      var nbs = [x > 0 ? i - 1 : -1, x < tw - 1 ? i + 1 : -1,
+                 y > 0 ? i - tw : -1, y < th - 1 ? i + tw : -1];
+      for (var k = 0; k < 4; k++) {
+        var n = nbs[k];
+        if (n >= 0 && cand[n] && !empty[n]) { empty[n] = 1; queue.push(n); }
+      }
+    }
+    var selFrac = selN / N;
+    var emptyFracSel = selN ? emptyN / selN : 0;
+    var contentFrac = selN ? (selN - emptyN) / selN : 0;
+    /* Fill empty-only when selection contains real content AND a
+       substantial edge-connected empty area (select-all on enlarged
+       canvas, or selection covering photo + empty margins). Selecting
+       mostly-empty area keeps old behaviour (fill whole selection,
+       incl. a little photo edge for blending). */
+    var emptyOnly = emptyN > N * 0.02 &&
+      (contentFrac > 0.2 || selFrac > 0.92) && emptyFracSel >= 0.05;
+    var out = document.createElement("canvas"); out.width = tw; out.height = th;
+    var octx = out.getContext("2d");
+    if (emptyOnly) {
+      var id = octx.createImageData(tw, th), d = id.data;
+      for (i = 0; i < N; i++) {
+        var jj = i * 4, v = empty[i] ? 255 : 0;
+        d[jj] = v; d[jj + 1] = v; d[jj + 2] = v; d[jj + 3] = 255;
+      }
+      octx.putImageData(id, 0, 0);
+    } else {
+      octx.drawImage(maskImg, 0, 0, tw, th);
+    }
+    return { canvas: out, emptyOnly: emptyOnly, selFrac: selFrac,
+             emptyFracSel: emptyFracSel, contentFrac: contentFrac };
+  }
   function runSelectionExpand(btn) {
     btn.disabled = true;
     var userPrompt = $("museSelExpPrompt") ? ($("museSelExpPrompt").value || "").trim() : "";
@@ -1632,7 +1699,7 @@
     cs.evalScript("auraExportSelectionExpand()", function (res) {
       var s = (res == null) ? "" : String(res);
       if (s.indexOf("NOSEL") === 0) {
-        fail("⚠ Age selection korun: canvas boro kore (Crop tool) khali jayga-ta Marquee/Lasso diye select korun, tarpor Selection Expand chap din.");
+        fail("⚠ Age selection korun: canvas boro kore pura select (Ctrl+A) korun, ba khali jayga-ta Marquee/Lasso diye select korun, tarpor Selection Expand chap din.");
         return;
       }
       if (s.indexOf("PATH:") !== 0) { fail(s || "Error: Selection export failed. Document khola ache to?"); return; }
@@ -1642,11 +1709,6 @@
       var selL = parseFloat(parts[4]), selT = parseFloat(parts[5]);
       var selR = parseFloat(parts[6]), selB = parseFloat(parts[7]);
       if (!docW || !docH || !maskPath) { fail("Error: Selection export incomplete — abar try korun."); return; }
-      var selFrac = ((selR - selL) * (selB - selT)) / (docW * docH);
-      if (selFrac > 0.92) {
-        fail("⚠ Selection pray pura canvas — chhoto area select korun, ba ratio Expand use korun.");
-        return;
-      }
       var fsMod = null, osMod = null, pathMod = null;
       try { fsMod = require("fs"); osMod = require("os"); pathMod = require("path"); } catch (eReq) {}
       if (!fsMod) { fail("Error: CEP Node.js fs module unavailable."); return; }
@@ -1658,37 +1720,36 @@
           var tw = Math.max(256, Math.round(docW * inScale / 8) * 8);
           var th = Math.max(256, Math.round(docH * inScale / 8) * 8);
           var feather = Math.max(3, Math.round(Math.min(tw, th) * 0.008));
-          /* AI input: composite with selected area whitened (blank = fill) */
+          /* v2.93: select-all / huge selection on enlarged canvas fills
+             ONLY the edge-connected empty area; content stays exact. */
+          var eff = effectiveFillMask(compImg, maskImg, tw, th);
+          var fillMask = eff.canvas;
+          /* PRODUCT/TEXT guard: only when the fill would really
+             regenerate existing content (no substantial empty area to
+             fill instead). Warn in Banglish, require 2nd click. */
+          if (!eff.emptyOnly && eff.contentFrac > 0.2) {
+            var selKey = [selL, selT, selR, selB, docW, docH].join(",");
+            if (runSelectionExpand._confirmKey !== selKey) {
+              runSelectionExpand._confirmKey = selKey;
+              fail(eff.selFrac > 0.92
+                ? "⚠ Pura canvas select kora, kintu khali/sada jayga nai — expand korle pura image/product/text CHANGE hoye jabe. Canvas boro kore khali jayga rekhe abar korun. Tobu korte chaile abar Selection Expand chap din."
+                : "⚠ Selection-er vitore product/text/content ache — Selection Expand korle oi ongsho CHANGE hobe. Product/text thik rakhte shudhu khali jayga select korun, ba canvas boro kore pura select (Ctrl+A) korun — tokhon shudhu khali jayga fill hobe. Tobu korte chaile abar Selection Expand chap din.");
+              return;
+            }
+          }
+          /* AI input: composite with FILL area whitened (blank = fill);
+             existing content stays visible so AI continues the scene */
           var c = document.createElement("canvas"); c.width = tw; c.height = th;
           var ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
           ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tw, th);
           ctx.drawImage(compImg, 0, 0, tw, th);
-          ctx.drawImage(maskAlphaCanvas(maskImg, tw, th, feather), 0, 0);
+          ctx.drawImage(maskAlphaCanvas(fillMask, tw, th, feather), 0, 0);
           /* mask for worker + blank guard (white = fill) */
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#000000"; mctx.fillRect(0, 0, tw, th);
-          mctx.drawImage(maskImg, 0, 0, tw, th);
+          mctx.drawImage(fillMask, 0, 0, tw, th);
           var maskData = mctx.getImageData(0, 0, tw, th).data;
-          /* PRODUCT/TEXT guard: selection covering existing content will
-             change that content. Warn in Banglish, require 2nd click. */
-          try {
-            var cd = ctx.getImageData(0, 0, tw, th).data;
-            var selN = 0, contentN = 0;
-            for (var pi = 0; pi < tw * th; pi += 3) {
-              var pj = pi * 4;
-              if (maskData[pj] <= 128) continue;
-              selN++;
-              if (cd[pj + 3] > 10 && !(cd[pj] >= 246 && cd[pj + 1] >= 246 && cd[pj + 2] >= 246)) contentN++;
-            }
-            var contentFrac = selN ? contentN / selN : 0;
-            var selKey = [selL, selT, selR, selB, docW, docH].join(",");
-            if (contentFrac > 0.2 && runSelectionExpand._confirmKey !== selKey) {
-              runSelectionExpand._confirmKey = selKey;
-              fail("⚠ Selection-er vitore product/text/content ache — Selection Expand korle oi ongsho CHANGE hobe. Product/text thik rakhte shudhu khali jayga select korun. Tobu korte chaile abar Selection Expand chap din.");
-              return;
-            }
-          } catch (eWarn) {}
           var canvasB64 = c.toDataURL("image/jpeg", 0.95).split(",")[1];
           var maskB64 = mc.toDataURL("image/png").split(",")[1];
           setStatus("Selection Expand korche… 15-45 sec lagte pare");
@@ -1719,7 +1780,7 @@
                     return;
                   }
                   /* result ONLY inside selection; new layer */
-                  var out = selectionCompositeCanvas(ai, compImg, maskImg, tw, th, feather);
+                  var out = selectionCompositeCanvas(ai, compImg, fillMask, tw, th, feather);
                   expandCornerAlpha(out, c);
                   var outPath = pathMod.join(osMod.tmpdir(), "design360n_sel_expand.png");
                   fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
@@ -1727,7 +1788,9 @@
                   btn.disabled = false;
                   run('auraPlaceAIResultExact("' + escOut + '", "Design360n Selection Expand", 0, 0, ' +
                       docW + ", " + docH + ")",
-                      "Selection Expand placed — notun layer-e, original untouched ✓");
+                      eff.emptyOnly
+                        ? "Sada/khali jayga fill korechi, image/product/text thik ache ✓ Notun layer-e boseche."
+                        : "Selection Expand placed — notun layer-e, original untouched ✓");
                 } catch (eC) { fail("Error: Result sajate problem — " + eC.message); }
               };
               ai.onerror = function () { fail("⚠ AI result load hoyni — abar try korun."); };
