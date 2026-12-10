@@ -5189,3 +5189,32 @@ function dmGenerateBrandKitVectorAI(payloadJSON) {
         return "ERROR:" + err.message + " (line " + err.line + ")";
     }
 }
+
+/* Muse AI / Bijoy: add text as editable point-text on active artboard (v17.7.28).
+   fontName optional (e.g. "SutonnyMJ" for Bijoy ANSI); falls back silently. */
+function dmAddMuseTextAI(text, fontName) {
+    try {
+        if (!app.documents.length) return "Error: No open document. Age ekta document khulun.";
+        var doc = app.activeDocument;
+        var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+        var cx = (ab[0] + ab[2]) / 2, cy = (ab[1] + ab[3]) / 2;
+        var w = Math.abs(ab[2] - ab[0]);
+        var tf = doc.textFrames.add();
+        tf.contents = String(text || "");
+        tf.name = fontName ? "Bijoy ANSI Text" : "Muse AI Text";
+        try {
+            var attrs = tf.textRange.characterAttributes;
+            attrs.size = Math.max(14, Math.min(72, Math.round(w / 18)));
+            if (fontName) {
+                try { attrs.textFont = app.textFonts.getByName(String(fontName)); } catch (eF) {}
+            }
+        } catch (eA) {}
+        try { tf.textRange.paragraphAttributes.justification = Justification.CENTER; } catch (eJ) {}
+        tf.position = [cx - tf.width / 2, cy + tf.height / 2];
+        doc.selection = null;
+        tf.selected = true;
+        return "OK: Text bosano hoyeche — Type tool diye edit korun" + (fontName ? " (font: " + fontName + ")" : "") + ".";
+    } catch (err) {
+        return "Error: Text bosano jayni — " + err.message;
+    }
+}

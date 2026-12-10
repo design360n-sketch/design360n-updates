@@ -6,7 +6,7 @@
 // after reading back Photoshop state — never silent failures.
 // ============================================================
 
-var DESIGN360N_VERSION = "2.83";
+var DESIGN360N_VERSION = "2.84";
 function auraVersion() { return DESIGN360N_VERSION; }
 
 /* Exact Glow presets from specification:
@@ -3506,7 +3506,7 @@ function auraPrepareExpandCanvasExact(padL, padT, padR, padB) {
 }
 
 /* Muse AI: add reply as editable point-text layer, centred (v2.83). */
-function auraAddTextLayer(text) {
+function auraAddTextLayer(text, fontName) {
     var doc = needDoc();
     if (!doc) return "Error: No open document. Age ekta document khulun.";
     var oldU = app.preferences.rulerUnits;
@@ -3515,13 +3515,13 @@ function auraAddTextLayer(text) {
         var W = doc.width.as("px"), H = doc.height.as("px");
         var lyr = doc.artLayers.add();
         lyr.kind = LayerKind.TEXT;
-        lyr.name = "Muse AI Text";
+        lyr.name = fontName ? "Bijoy ANSI Text" : "Muse AI Text";
         var ti = lyr.textItem;
         ti.contents = String(text || "");
         ti.justification = Justification.CENTER;
         var size = Math.max(20, Math.min(110, Math.round(W / 22)));
         ti.size = UnitValue(size, "pt");
-        try { ti.font = "Arial-BoldMT"; } catch (eF) {}
+        try { ti.font = fontName ? String(fontName) : "Arial-BoldMT"; } catch (eF) { try { ti.font = "Arial-BoldMT"; } catch (eF2) {} }
         var col = new SolidColor(); col.rgb.hexValue = "FFFFFF";
         ti.color = col;
         ti.position = [UnitValue(W / 2, "px"), UnitValue(H / 2, "px")];

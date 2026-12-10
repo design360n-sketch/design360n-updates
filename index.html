@@ -27,7 +27,7 @@
       <div class="logo"><svg width="30" height="30" viewBox="1.5 1.5 21 21" fill="none" stroke="#041016" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.5 L21.5 7.8 L12 13 L2.5 7.8 Z" fill="#FFFFFF" stroke="#041016"/><path d="M2.5 7.8 L12 13 L12 21.5 L2.5 16.2 Z" fill="#2ED3A3" stroke="#041016"/><path d="M21.5 7.8 L12 13 L12 21.5 L21.5 16.2 Z" fill="#0B3D3F" stroke="#041016"/></svg></div>
       <div>
         <div class="name">Design360n</div>
-        <div class="sub" id="versionLabel">Studio Pro • v2.83</div>
+        <div class="sub" id="versionLabel">Studio Pro • v2.84</div>
       </div>
       <button type="button" class="license-chip" id="licChip" title="Click to manage or deactivate license"><span class="dot"></span> <span id="licChipText">Locked</span></button>Free • Active</span>
     </header>
@@ -53,6 +53,11 @@
           <button class="card" data-open="muse">
           <span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg></span>
           <span class="card-text"><span class="card-name">Muse AI <em>NEW</em></span><span class="card-desc">Photoshop-er vitorei AI chat — caption, poster text, bio likhun, text layer-e bosan.</span></span>
+          <span class="card-arrow">›</span>
+        </button>
+          <button class="card" data-open="bijoy">
+          <span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4"/></svg></span>
+          <span class="card-text"><span class="card-name">Bangla Bijoy Converter <em>NEW</em></span><span class="card-desc">Unicode Bangla ⇄ Bijoy ANSI (SutonnyMJ) — copy ba text layer-e bosan.</span></span>
           <span class="card-arrow">›</span>
         </button>
           <button class="card" data-open="sizes">
@@ -188,6 +193,29 @@
         <button id="museToLayer" class="secondary">T Add as text layer</button>
       </div>
       <p class="hint small">Quick button-e click kore topic likhe Send korun, ba sorasori chat korun. Last reply text layer hisebe canvas-e bosano jabe (editable).</p>
+    </main>
+
+    <!-- BANGLA BIJOY CONVERTER -->
+    <main class="scroll toolview" id="view-bijoy">
+      <button class="back" data-back>‹ Home</button>
+      <div class="tool-head"><span class="card-icon muse"><svg viewBox="0 0 24 24"><path d="M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4"/></svg></span><div><div class="tool-name">Bangla Bijoy Converter</div><div class="tool-sub">Unicode ⇄ Bijoy ANSI (SutonnyMJ)</div></div></div>
+      <label class="lbl">Unicode Bangla likhun / paste korun</label>
+      <textarea id="bijoyUni" rows="4" placeholder="যেমন: আমার সোনার বাংলা"></textarea>
+      <div class="row2">
+        <button id="bijoyToAnsi" class="primary">Unicode → Bijoy ANSI ↓</button>
+        <button id="bijoySwap" class="secondary">⇅ Swap</button>
+      </div>
+      <label class="lbl">Bijoy ANSI (SutonnyMJ font-e Bangla dekhabe)</label>
+      <textarea id="bijoyAnsi" rows="4" placeholder="Avgvi ‡mvbvi evsjv"></textarea>
+      <div class="row2">
+        <button id="bijoyToUni" class="primary">Bijoy ANSI → Unicode ↑</button>
+        <button id="bijoyCopy" class="secondary">📋 Copy ANSI</button>
+      </div>
+      <div class="row2">
+        <button id="bijoyToLayer" class="secondary">T ANSI text layer-e bosan</button>
+        <button id="bijoyCopyUni" class="secondary">📋 Copy Unicode</button>
+      </div>
+      <p class="hint small">ANSI output copy kore text-e paste kore font <b>SutonnyMJ</b> dile Bangla dekhabe. Text layer-e bosale font auto SutonnyMJ try korbe (install thakle).</p>
     </main>
 
     <!-- GLOW -->
@@ -793,11 +821,12 @@
       </div>
     </main>
 
-    <footer class="status" id="status">Loading Design360n v2.83…</footer>
+    <footer class="status" id="status">Loading Design360n v2.84…</footer>
   </div>
   <script src="js/CSInterface.js"></script>
   <script src="js/textfx120.js"></script>
   <script src="js/gradients.js"></script>
+  <script src="js/bijoy.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

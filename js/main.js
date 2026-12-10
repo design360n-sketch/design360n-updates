@@ -1,6 +1,6 @@
-/* Design360n v2.83 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.84 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.83";
+  var PANEL_VERSION = "2.84";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1953,5 +1953,39 @@
       }
     });
   }
+
+  /* ---- Bangla Unicode <-> Bijoy ANSI converter (v2.84) ---- */
+  function bijoyCopyText(txt, label) {
+    if (!txt) { setStatus("Age text likhe convert korun.", "err"); return; }
+    var ta = document.createElement("textarea"); ta.value = txt;
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); setStatus(label + " copy hoyeche ✓", "ok"); }
+    catch (e) { setStatus("Copy hoyni — select kore Ctrl+C korun.", "err"); }
+    document.body.removeChild(ta);
+  }
+  if ($("bijoyToAnsi")) $("bijoyToAnsi").addEventListener("click", function () {
+    if (typeof BijoyConverter === "undefined") { setStatus("Converter load hoyni — panel reload korun.", "err"); return; }
+    $("bijoyAnsi").value = BijoyConverter.unicodeToBijoy($("bijoyUni").value);
+    setStatus("Bijoy ANSI ready ✓ SutonnyMJ font-e paste korun.", "ok");
+  });
+  if ($("bijoyToUni")) $("bijoyToUni").addEventListener("click", function () {
+    if (typeof BijoyConverter === "undefined") { setStatus("Converter load hoyni — panel reload korun.", "err"); return; }
+    $("bijoyUni").value = BijoyConverter.bijoyToUnicode($("bijoyAnsi").value);
+    setStatus("Unicode ready ✓", "ok");
+  });
+  if ($("bijoyUni")) $("bijoyUni").addEventListener("input", function () {
+    if (typeof BijoyConverter !== "undefined") $("bijoyAnsi").value = BijoyConverter.unicodeToBijoy(this.value);
+  });
+  if ($("bijoySwap")) $("bijoySwap").addEventListener("click", function () {
+    var t = $("bijoyUni").value; $("bijoyUni").value = $("bijoyAnsi").value; $("bijoyAnsi").value = t;
+  });
+  if ($("bijoyCopy")) $("bijoyCopy").addEventListener("click", function () { bijoyCopyText($("bijoyAnsi").value, "ANSI"); });
+  if ($("bijoyCopyUni")) $("bijoyCopyUni").addEventListener("click", function () { bijoyCopyText($("bijoyUni").value, "Unicode"); });
+  if ($("bijoyToLayer")) $("bijoyToLayer").addEventListener("click", function () {
+    var txt = $("bijoyAnsi").value;
+    if (!txt) { setStatus("Age Unicode theke ANSI convert korun.", "err"); return; }
+    var esc = txt.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\r");
+    run('auraAddTextLayer("' + esc + '", "SutonnyMJ")', "Bijoy ANSI text layer added (SutonnyMJ)!");
+  });
 
 })();
