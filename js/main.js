@@ -1,6 +1,6 @@
-/* Design360n v3.00 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v3.01 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "3.00";
+  var PANEL_VERSION = "3.01";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1404,7 +1404,7 @@
     return canvas;
   }
 
-  /* Expand composite v3.00 SEAM FIX (verified expand-debug10 on Noyon's
+  /* Expand composite v3.01 SEAM FIX (verified expand-debug10 on Noyon's
      14:23 bridge job): raw Muse result was seamless full-frame, but the
      old composite drew the seam — (1) AI scene shifted ~20px vs original
      (geometry/tone redraw), (2) 2px white JPEG fringe inside the original
@@ -1429,33 +1429,50 @@
       var a = A.data, o = O.data;
       var sc = Math.max(tw, th) / 1024;
       var x, y, i, c;
-      /* --- (a) alignment: search AI shift vs original interior --- */
-      var er = Math.round(30 * sc), step = 4;
-      var maxDx = Math.round(48 * sc), maxDy = Math.round(32 * sc);
+      /* --- (a) alignment v3.01: scale+shift search. Bridge model
+         redraws scene at slightly different scale (screenshot 14:35:
+         bottom fill zoomed, chairs cut at horizontal seam) — shift-only
+         could not connect geometry. Search uniform scale 0.86-1.16
+         around original centre + shift, warp AI to match original. --- */
+      var er = Math.round(40 * sc), step = 6;
+      var ccx = pl + dw / 2, ccy = pt + dh / 2;
       function grayA(xx, yy) { var j = (yy * tw + xx) * 4;
         return (a[j] + a[j + 1] + a[j + 2]) / 3; }
       function grayO(xx, yy) { var j = (yy * dw + xx) * 4;
         return (o[j] + o[j + 1] + o[j + 2]) / 3; }
-      var bestSad = 1e18, bestDx = 0, bestDy = 0, dx, dy;
-      if (dw > er * 2 + 40 && dh > er * 2 + 40) {
-        for (dy = -maxDy; dy <= maxDy; dy += 2) for (dx = -maxDx; dx <= maxDx; dx += 2) {
-          var sad = 0, n = 0;
-          for (y = er; y < dh - er; y += step)
-            for (x = er; x < dw - er; x += step) {
-              var axx = pl + x - dx, ayy = pt + y - dy;
-              if (axx < 0 || ayy < 0 || axx >= tw || ayy >= th) continue;
-              sad += Math.abs(grayO(x, y) - grayA(axx, ayy)); n++;
-            }
-          if (n > 200 && sad / n < bestSad) { bestSad = sad / n; bestDx = dx; bestDy = dy; }
-        }
+      function sadFor(s, dx, dy) {
+        var sad = 0, n = 0;
+        for (var yy = er; yy < dh - er; yy += step)
+          for (var xx = er; xx < dw - er; xx += step) {
+            var axx = Math.round((pl + xx - ccx) / s + ccx - dx);
+            var ayy = Math.round((pt + yy - ccy) / s + ccy - dy);
+            if (axx < 0 || ayy < 0 || axx >= tw || ayy >= th) continue;
+            sad += Math.abs(grayO(xx, yy) - grayA(axx, ayy)); n++;
+          }
+        return n > 200 ? sad / n : 1e18;
       }
-      if (bestSad > 30) { bestDx = 0; bestDy = 0; } /* poor match: no shift */
-      if (bestDx || bestDy) {
+      var bestSad = 1e18, bestS = 1, bestDx = 0, bestDy = 0, dx, dy, ss;
+      if (dw > er * 2 + 40 && dh > er * 2 + 40) {
+        for (ss = 0.86; ss <= 1.161; ss += 0.02)
+          for (dy = -40; dy <= 40; dy += 8)
+            for (dx = -40; dx <= 40; dx += 8) {
+              var v1 = sadFor(ss, dx, dy);
+              if (v1 < bestSad) { bestSad = v1; bestS = ss; bestDx = dx; bestDy = dy; }
+            }
+        for (ss = bestS - 0.02; ss <= bestS + 0.021; ss += 0.005)
+          for (dy = bestDy - 8; dy <= bestDy + 8; dy += 2)
+            for (dx = bestDx - 8; dx <= bestDx + 8; dx += 2) {
+              var v2 = sadFor(ss, dx, dy);
+              if (v2 < bestSad) { bestSad = v2; bestS = ss; bestDx = dx; bestDy = dy; }
+            }
+      }
+      if (bestSad > 32) { bestS = 1; bestDx = 0; bestDy = 0; }
+      if (bestS !== 1 || bestDx || bestDy) {
         var src = new Uint8ClampedArray(a);
         for (y = 0; y < th; y++) {
-          var sy = Math.max(0, Math.min(th - 1, y - bestDy));
+          var sy = Math.max(0, Math.min(th - 1, Math.round((y - ccy) / bestS + ccy - bestDy)));
           for (x = 0; x < tw; x++) {
-            var sx = Math.max(0, Math.min(tw - 1, x - bestDx));
+            var sx = Math.max(0, Math.min(tw - 1, Math.round((x - ccx) / bestS + ccx - bestDx)));
             i = (y * tw + x) * 4;
             var si = (sy * tw + sx) * 4;
             a[i] = src[si]; a[i + 1] = src[si + 1]; a[i + 2] = src[si + 2];
@@ -1515,8 +1532,19 @@
         if (inRects(x, y)) {
           if (holeOnly) { a[i + 3] = 0; }
           else {
+            /* v3.01 feather band: blend aligned AI into original near
+               pad-side edges (smoothstep over ~56px) so join has no
+               hard cut; deep interior stays pixel-exact. */
             var oi0 = ((y - pt) * dw + (x - pl)) * 4;
-            for (c = 0; c < 3; c++) a[i + c] = o[oi0 + c];
+            var bd = 1e9;
+            if (pl > 0) bd = Math.min(bd, x - pl);
+            if (pl + dw < tw) bd = Math.min(bd, pl + dw - 1 - x);
+            if (pt > 0) bd = Math.min(bd, y - pt);
+            if (pt + dh < th) bd = Math.min(bd, pt + dh - 1 - y);
+            var band = Math.max(24, Math.round(56 * sc));
+            var al = bd >= band ? 0 : 1 - bd / band;
+            al = al * al * (3 - 2 * al);
+            for (c = 0; c < 3; c++) a[i + c] = o[oi0 + c] * (1 - al) + a[i + c] * al;
             a[i + 3] = 255;
           }
         } else {
@@ -1536,7 +1564,7 @@
     } catch (e) {}
     return comp;
   }
-  /* v3.00: bridge/Muse instruction with original rect position so the
+  /* v3.01: bridge/Muse instruction with original rect position so the
      model keeps geometry/exposure exact and only extends edges. */
   function expandInstruction(tw, th, pl, pt, dw, dh, userPrompt) {
     function pc(v, t) { return Math.round(v / t * 100); }
@@ -1823,7 +1851,7 @@
     var md = mc.getContext("2d").getImageData(0, 0, tw, th).data;
     var N = tw * th, sel = new Uint8Array(N), base = new Float32Array(N * 3);
     var depth = new Int16Array(N), queue = [], i, x, y;
-    var aiEdge = new Float32Array(N * 3); /* v3.00 boundary AI colour */
+    var aiEdge = new Float32Array(N * 3); /* v3.01 boundary AI colour */
     for (i = 0; i < N; i++) {
       sel[i] = md[i * 4] > 128 ? 1 : 0;
       depth[i] = sel[i] ? -1 : 0;
@@ -1841,7 +1869,7 @@
         queue.push(i);
       }
     }
-    var maxDepth = Math.round(Math.max(tw, th) * 0.12), head = 0; /* v3.00 wide tone decay */
+    var maxDepth = Math.round(Math.max(tw, th) * 0.12), head = 0; /* v3.01 wide tone decay */
     while (head < queue.length) {
       i = queue[head++]; x = i % tw; y = (i - x) / tw;
       if (depth[i] >= maxDepth) continue;
@@ -1860,7 +1888,7 @@
       var j = i * 4;
       if (!sel[i]) { a[j + 3] = 0; continue; }
       var dd = depth[i] < 0 ? maxDepth : depth[i];
-      /* v3.00: AI + boundary tone offset decaying into fill (no
+      /* v3.01: AI + boundary tone offset decaying into fill (no
          edge-extend streak, no guard band); at boundary fill colour =
          original edge colour, relaxes to AI tone ~120px in. */
       var wgt2 = Math.exp(-dd / Math.max(20, Math.max(tw, th) * 0.078));
