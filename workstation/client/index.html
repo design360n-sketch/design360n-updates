@@ -1382,7 +1382,7 @@
         <div class="card muse-premium">
           <div class="card-title"><span>⚙ Muse Engine — sob AI kaj ekhan theke</span></div>
           <div class="field"><label>Engine select korun</label>
-          <select id="wsMuseEngine" style="width:100%">
+          <select id="wsMuseEngine" class="ws-muse-engine-sel" style="width:100%">
             <option value="bridge" selected>🆓 Muse Free Bridge (owner — Muse nije kore, ektu somoy lage)</option>
             <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image, payment method lagbe)</option>
             <option value="free">⚡ Free AI (instant, quality kom hote pare)</option>
@@ -1432,6 +1432,12 @@
         </div>
         <div class="card muse-premium">
           <div class="card-title"><span>⤢ Muse Expand — selected image expand</span></div>
+          <div class="field"><label>🤖 Muse diye expand — engine select korun</label>
+          <select id="wsMuseEngineExp" class="ws-muse-engine-sel" style="width:100%">
+            <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+            <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+            <option value="free">⚡ Free AI (instant, quality kom)</option>
+          </select></div>
           <div class="field"><textarea id="wsMuseExpPrompt" rows="2" placeholder="Khali rakhle seamless extend. Prompt dile ki ADD hobe likhun — jemon: more sky"></textarea></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <select id="wsMuseExpRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
@@ -1443,6 +1449,12 @@
 
         <div class="card muse-premium">
           <div class="card-title"><span>🔍 Muse Upscale — selected image enhance</span></div>
+          <div class="field"><label>🤖 Muse diye expand — engine select korun</label>
+          <select id="wsMuseEngineUpscale" class="ws-muse-engine-sel" style="width:100%">
+            <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+            <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+            <option value="free">⚡ Free AI (instant, quality kom)</option>
+          </select></div>
           <button id="wsMuseUpscaleRun" type="button" class="btn btn-primary">Muse diye Upscale / Enhance</button>
           <div id="wsMuseUpscaleStatus" style="font-size:11.5px;margin-top:6px;color:#9fd8c9;"></div>
           <p style="font-size:11px;opacity:.75;margin-top:6px;">Selected image (na thakle artboard) detail restore kore notun image hisebe bosbe. Content/product/text exact thakbe.</p>

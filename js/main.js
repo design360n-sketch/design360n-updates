@@ -1,6 +1,6 @@
-/* Design360n v2.97 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.98 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.97";
+  var PANEL_VERSION = "2.98";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -908,10 +908,16 @@
   /* ---- Muse engine routing (v2.96): Muse key (paid API) /
      Muse Free Bridge (owner job queue) / Free AI (flux) ---- */
   function museEngine() {
-    var el = $("museEngine");
-    var v = el ? el.value : "";
-    if (!v) { try { v = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) { v = "bridge"; } }
-    return v;
+    var v = "";
+    try { v = localStorage.getItem("design360n_muse_engine") || ""; } catch (e) {}
+    if (!v) { var el = $("museEngine"); v = el ? el.value : "bridge"; }
+    return v || "bridge";
+  }
+  /* v2.98: engine selector ekhon Selection Expand / Photo Expand /
+     Muse Expand / Upscale — sob jaygay, sob sync (localStorage). */
+  function syncMuseEngineSelectors(v) {
+    var sels = document.querySelectorAll(".muse-engine-sel");
+    for (var i = 0; i < sels.length; i++) sels[i].value = v;
   }
   function museApiKey() {
     var el = $("museApiKey");
@@ -1993,14 +1999,19 @@
       try { localStorage.setItem("design360n_muse_key", museKeyInput.value.trim()); } catch (e) {}
     });
   }
-  var museEngineSel = $("museEngine");
-  if (museEngineSel) {
-    try { museEngineSel.value = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) {}
-    museEngineSel.addEventListener("change", function () {
-      try { localStorage.setItem("design360n_muse_engine", museEngineSel.value); } catch (e) {}
-      setStatus("Engine: " + museEngineSel.options[museEngineSel.selectedIndex].text, "ok");
-    });
-  }
+  (function () {
+    var saved = "bridge";
+    try { saved = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) {}
+    syncMuseEngineSelectors(saved);
+    var sels = document.querySelectorAll(".muse-engine-sel");
+    for (var i = 0; i < sels.length; i++) (function (sel) {
+      sel.addEventListener("change", function () {
+        try { localStorage.setItem("design360n_muse_engine", sel.value); } catch (e) {}
+        syncMuseEngineSelectors(sel.value);
+        setStatus("Engine: " + sel.options[sel.selectedIndex].text, "ok");
+      });
+    })(sels[i]);
+  })();
   if ($("getMuseKey")) $("getMuseKey").addEventListener("click", function () {
     cs.openURLInDefaultBrowser("https://dev.meta.ai/docs/overview");
     setStatus("dev.meta.ai khulechi — API key baniye paste korun. Note: Muse API-te payment method lagbe ($0.01/image), free na. Free chaile Free Bridge select korun.", "ok");

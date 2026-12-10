@@ -54,11 +54,16 @@
       .catch(function () { cb(null); });
   }
 
-  /* ---- Muse engine routing (17.7.40): Muse key / Free Bridge / Free AI ---- */
+  /* ---- Muse engine routing (17.7.41): Muse key / Free Bridge / Free AI ---- */
   function museEngine() {
-    var el = $("wsMuseEngine"), v = el ? el.value : "";
-    if (!v) { try { v = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) { v = "bridge"; } }
-    return v;
+    var v = "";
+    try { v = localStorage.getItem("design360n_muse_engine") || ""; } catch (e) {}
+    if (!v) { var el = $("wsMuseEngine"); v = el ? el.value : "bridge"; }
+    return v || "bridge";
+  }
+  function syncMuseEngineSelectors(v) {
+    var sels = document.querySelectorAll(".ws-muse-engine-sel");
+    for (var i = 0; i < sels.length; i++) sels[i].value = v;
   }
   function museApiKey() {
     var el = $("wsMuseApiKey"), v = el ? (el.value || "").trim() : "";
@@ -178,12 +183,16 @@
         try { localStorage.setItem("design360n_muse_key", ki.value.trim()); } catch (e) {}
       });
     }
-    if (es) {
-      try { es.value = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) {}
-      es.addEventListener("change", function () {
-        try { localStorage.setItem("design360n_muse_engine", es.value); } catch (e) {}
+    var savedEng = "bridge";
+    try { savedEng = localStorage.getItem("design360n_muse_engine") || "bridge"; } catch (e) {}
+    syncMuseEngineSelectors(savedEng);
+    var engSels = document.querySelectorAll(".ws-muse-engine-sel");
+    for (var ei = 0; ei < engSels.length; ei++) (function (sel) {
+      sel.addEventListener("change", function () {
+        try { localStorage.setItem("design360n_muse_engine", sel.value); } catch (e) {}
+        syncMuseEngineSelectors(sel.value);
       });
-    }
+    })(engSels[ei]);
     if ($("wsGetMuseKey")) $("wsGetMuseKey").addEventListener("click", function () {
       if (cs) cs.openURLInDefaultBrowser("https://dev.meta.ai/docs/overview");
       if ($("wsMuseStatus")) $("wsMuseStatus").textContent =

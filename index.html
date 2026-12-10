@@ -27,7 +27,7 @@
       <div class="logo"><svg width="30" height="30" viewBox="1.5 1.5 21 21" fill="none" stroke="#041016" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.5 L21.5 7.8 L12 13 L2.5 7.8 Z" fill="#FFFFFF" stroke="#041016"/><path d="M2.5 7.8 L12 13 L12 21.5 L2.5 16.2 Z" fill="#2ED3A3" stroke="#041016"/><path d="M21.5 7.8 L12 13 L12 21.5 L21.5 16.2 Z" fill="#0B3D3F" stroke="#041016"/></svg></div>
       <div>
         <div class="name">Design360n</div>
-        <div class="sub" id="versionLabel">Studio Pro • v2.97</div>
+        <div class="sub" id="versionLabel">Studio Pro • v2.98</div>
       </div>
       <button type="button" class="license-chip" id="licChip" title="Click to manage or deactivate license"><span class="dot"></span> <span id="licChipText">Locked</span></button>Free • Active</span>
     </header>
@@ -186,7 +186,7 @@
       <div class="muse-img-box">
         <div class="tool-name" style="font-size:14px;">⚙ Muse Engine — expand/generate/product/upscale sob ekhan theke</div>
         <label class="lbl">Engine select korun</label>
-        <select id="museEngine">
+        <select id="museEngine" class="muse-engine-sel">
           <option value="bridge" selected>🆓 Muse Free Bridge (owner — Muse nije kore, ektu somoy lage)</option>
           <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image, payment method lagbe)</option>
           <option value="free">⚡ Free AI (instant, quality kom hote pare)</option>
@@ -233,11 +233,23 @@
       <div class="muse-img-box">
         <div class="tool-name" style="font-size:14px;">✂ Selection Expand — select kore expand (Generative Expand style)</div>
         <p class="hint small"><b>Canvas boro kore pura select (Ctrl+A) koreo Selection Expand chap dite paren — shudhu khali/sada jayga fill hobe, image/product/text thik thakbe.</b> Crop tool diye canvas baran, tarpor Ctrl+A ba khali jayga-ta Marquee/Lasso diye select kore button chap din. Result notun layer-e bosbe, original untouched thakbe.</p>
+        <label class="lbl">🤖 Muse diye expand — engine select korun</label>
+        <select id="museEngineSelExp" class="muse-engine-sel">
+          <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+          <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+          <option value="free">⚡ Free AI (instant, quality kom)</option>
+        </select>
         <textarea id="museSelExpPrompt" rows="2" placeholder="Khali rakhle seamless extend hobe. Prompt dile ki ADD hobe likhun — jemon: more sky"></textarea>
         <button id="museSelExpRun" class="primary" style="width:100%">✂ Selection Expand</button>
       </div>
       <div class="muse-img-box">
         <div class="tool-name" style="font-size:14px;">⤢ Muse Expand — current image expand</div>
+        <label class="lbl">🤖 Muse diye expand — engine select korun</label>
+        <select id="museEngineExp" class="muse-engine-sel">
+          <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+          <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+          <option value="free">⚡ Free AI (instant, quality kom)</option>
+        </select>
         <textarea id="museExpPrompt" rows="2" placeholder="Khali rakhle seamless extend hobe. Prompt dile ki ADD hobe likhun — jemon: more sky"></textarea>
         <div class="row2">
           <select id="museExpRatio"><option value="1:1">1:1 Square (1024×1024)</option><option value="4:5">4:5 Portrait (1024×1280)</option><option value="9:16">9:16 Story/Reel (1080×1920)</option><option value="16:9">16:9 Wide (1920×1080)</option><option value="3:2">3:2 Photo (1536×1024)</option><option value="2:3">2:3 Poster (1024×1536)</option></select>
@@ -636,14 +648,20 @@
       </div>
       <div class="controls">
         <div class="ctl-head">⤢ Expand (Muse engine onujayi)</div>
-        <p class="hint" style="margin:4px 0 8px">Direction + Custom +px onujayi canvas barabe, notun jayga fill korbe. Engine Muse section-e select korun (Free Bridge / Muse Key / Free AI).</p>
+        <p class="hint" style="margin:4px 0 8px">Direction + Custom +px onujayi canvas barabe, notun jayga fill korbe.</p>
+        <label class="lbl">🤖 Muse diye expand — engine select korun</label>
+        <select id="museEnginePhoto" class="muse-engine-sel">
+          <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+          <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+          <option value="free">⚡ Free AI (instant, quality kom)</option>
+        </select>
         <button id="runFreeAIExpand" class="primary">⤢ Expand Image</button>
         <button id="museSelExpRun2" class="primary" style="margin-top:6px">✂ Selection Expand (select kore)</button>
         <p class="hint" style="margin:4px 0 8px">Canvas boro kore pura select (Ctrl+A) koreo Selection Expand chap dite paren — shudhu khali/sada jayga fill hobe, image/product/text thik thakbe.</p>
       </div>
       <div class="controls">
-        <div class="ctl-head">✨ Muse AI Expand / Fill (Muse section-e engine select)</div>
-        <p class="hint" style="margin:4px 0 8px">Muse Free Bridge / Muse API Key / Free AI — Muse section theke engine select korun. Khali jayga fill hobe, product/text exact thakbe.</p>
+        <div class="ctl-head">✨ Muse AI Expand / Fill</div>
+        <p class="hint" style="margin:4px 0 8px">Uporer engine onujayi hobe — Muse Free Bridge / Muse API Key / Free AI. Khali jayga fill hobe, product/text exact thakbe.</p>
         <div class="row2">
           <button id="runGeminiFill" class="primary">✨ Muse AI Expand / Fill</button>
         </div>
@@ -775,7 +793,13 @@
       </div>
 
       <button id="runUpscalePro" class="primary">✨ 1-Click Ultra Upscale (2-Pass + Camera Raw HD)</button>
-      <button id="runUpscaleGemini" class="secondary">🤖 Muse AI Upscale / Enhance (engine Muse section-e)</button>
+      <label class="lbl">🤖 Muse diye expand — engine select korun</label>
+        <select id="museEngineUpscale" class="muse-engine-sel">
+          <option value="bridge" selected>🆓 Muse Free Bridge (Muse nije kore, ektu somoy lage)</option>
+          <option value="muse-key">🔑 Muse API Key (nijer key — $0.01/image)</option>
+          <option value="free">⚡ Free AI (instant, quality kom)</option>
+        </select>
+        <button id="runUpscaleGemini" class="secondary">🤖 Muse diye Upscale / Enhance</button>
     </main>
 
     <main class="scroll toolview" id="view-animate">
@@ -871,7 +895,7 @@
       </div>
     </main>
 
-    <footer class="status" id="status">Loading Design360n v2.97…</footer>
+    <footer class="status" id="status">Loading Design360n v2.98…</footer>
   </div>
   <script src="js/CSInterface.js"></script>
   <script src="js/textfx120.js"></script>
