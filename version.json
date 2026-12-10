@@ -1,6 +1,6 @@
 {
-  "version": "2.85",
-  "notes": "Muse AI image generate (1:1/4:5/9:16/16:9/3:2/2:3) + Muse Expand ratio-te current image expand + Muse chat + Bangla Bijoy converter",
+  "version": "2.86",
+  "notes": "License activation fix: Cloudflare worker verifyKey primary (Apps Script HTML error fixed), Apps Script fallback. Muse AI image generate (1:1/4:5/9:16/16:9/3:2/2:3) + Muse Expand ratio-te current image expand + Muse chat + Bangla Bijoy converter",
   "baseUrl": "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/",
   "downloadUrl": "https://github.com/design360n-sketch/design360n-updates/releases/latest",
   "files": [

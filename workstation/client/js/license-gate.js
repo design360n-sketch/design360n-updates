@@ -9,6 +9,7 @@
 
   /* ---------------- LICENSE KEY + 1-PC HARDWARE DEVICE LOCK ---------------- */
   var LICENSE_SERVER_URL = "https://script.google.com/macros/s/AKfycbx5HH2LS6FDoHpnKoIM9tDYfNqQ1CxXCe2iFO1MColMUSpacgwnzdO95mwoyLHFovtvvw/exec";
+  var LICENSE_WORKER_URL = "https://design360n-api.design360n.workers.dev/"; /* primary: Cloudflare worker verifyKey; Apps Script fallback */
   var LICENSE_OFFLINE_GRACE_DAYS = 7;
   var LIC_STORE_KEY = "design360n_workstation_license";
 
@@ -79,11 +80,31 @@
   function verifyKeyOnline(key, cb) {
     var cleanKey = String(key || "").trim().toUpperCase();
     if (!cleanKey) { cb({ ok: false, reason: "Please enter your License Key." }); return; }
-    var url = LICENSE_SERVER_URL + "?key=" + encodeURIComponent(cleanKey) + "&device=" + encodeURIComponent(DEVICE_ID);
-    fetch(url, { method: "GET" })
-      .then(function (r) { return r.json(); })
-      .then(function (data) { cb(data || { ok: false, reason: "Invalid server response." }); })
-      .catch(function (err) { cb({ ok: false, offline: true, reason: "Network error: " + err.message }); });
+    function appsScriptFallback() {
+      var url = LICENSE_SERVER_URL + "?key=" + encodeURIComponent(cleanKey) + "&device=" + encodeURIComponent(DEVICE_ID);
+      fetch(url, { method: "GET" })
+        .then(function (r) { return r.text(); })
+        .then(function (txt) {
+          var data = null;
+          try { data = JSON.parse(txt); } catch (eJ) {}
+          if (data) cb(data);
+          else cb({ ok: false, offline: true, reason: "License server busy. Please try again in a minute." });
+        })
+        .catch(function (err) { cb({ ok: false, offline: true, reason: "Network error: " + err.message }); });
+    }
+    fetch(LICENSE_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ action: "verifyKey", key: cleanKey, device: DEVICE_ID, product: "workstation" })
+    })
+      .then(function (r) { return r.text().then(function (txt) { return { status: r.status, txt: txt }; }); })
+      .then(function (out) {
+        var data = null;
+        try { data = JSON.parse(out.txt); } catch (eJ) {}
+        if (data && typeof data.ok === "boolean" && out.status < 500) cb(data);
+        else appsScriptFallback();
+      })
+      .catch(function () { appsScriptFallback(); });
   }
 
   function initLicenseGate() {
