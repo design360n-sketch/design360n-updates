@@ -1,6 +1,6 @@
-/* Design360n v2.91 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
+/* Design360n v2.92 — CEP panel wiring. Full Photoshop control via ExtendScript (evalScript). */
 (function () {
-  var PANEL_VERSION = "2.91";
+  var PANEL_VERSION = "2.92";
   var cs = new CSInterface();
   var $ = function (id) { return document.getElementById(id); };
 
@@ -977,8 +977,102 @@
       } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
     });
   });
+
+  /* ---- PRODUCT-EXACT generate (v2.92/v17.7.36) ----
+     AI generates an EMPTY scene only; the ORIGINAL product pixels are
+     composited back on top, uniform scale only, no tone/sharpen over the
+     product. Flux never redraws the product/label/text. Cutout: PNG alpha
+     if present; else edge flood-fill knockout for plain backgrounds;
+     busy background -> original photo placed as-is (product still exact)
+     and the caller shows a Banglish note. */
+  function productCutoutCanvas(img) {
+    var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+    var c = document.createElement("canvas"); c.width = w; c.height = h;
+    var cx = c.getContext("2d"); cx.drawImage(img, 0, 0);
+    try {
+      var id = cx.getImageData(0, 0, w, h), d = id.data, i, x, y;
+      var transparent = 0;
+      for (i = 3; i < d.length; i += 16) if (d[i] < 250) transparent++;
+      if (transparent > (d.length / 16) * 0.02) return { canvas: c, mode: "alpha" };
+      /* plain-background check: border colour spread */
+      var samples = [], step = Math.max(1, Math.floor(Math.max(w, h) / 60));
+      for (x = 0; x < w; x += step) { samples.push([x, 0]); samples.push([x, h - 1]); }
+      for (y = 0; y < h; y += step) { samples.push([0, y]); samples.push([w - 1, y]); }
+      var mean = [0, 0, 0], s2;
+      samples.forEach(function (p) { i = (p[1] * w + p[0]) * 4;
+        for (var ch = 0; ch < 3; ch++) mean[ch] += d[i + ch] / samples.length; });
+      var spread = 0;
+      samples.forEach(function (p) { i = (p[1] * w + p[0]) * 4; s2 = 0;
+        for (var ch = 0; ch < 3; ch++) s2 += Math.abs(d[i + ch] - mean[ch]);
+        spread += s2 / samples.length; });
+      if (spread > 55) return { canvas: c, mode: "busy" };
+      /* flood fill from borders through near-background colour */
+      var tol = 42, seen = new Uint8Array(w * h), stack = [];
+      function bgLike(px, py) { var j = (py * w + px) * 4;
+        return Math.abs(d[j] - mean[0]) + Math.abs(d[j + 1] - mean[1]) +
+               Math.abs(d[j + 2] - mean[2]) < tol * 3; }
+      for (x = 0; x < w; x++) { stack.push(x); stack.push((h - 1) * w + x); }
+      for (y = 0; y < h; y++) { stack.push(y * w); stack.push(y * w + w - 1); }
+      var removed = 0;
+      while (stack.length) {
+        var p = stack.pop();
+        if (seen[p]) continue; seen[p] = 1;
+        var px = p % w, py = (p - px) / w;
+        if (!bgLike(px, py)) continue;
+        d[p * 4 + 3] = 0; removed++;
+        if (px > 0) stack.push(p - 1);
+        if (px < w - 1) stack.push(p + 1);
+        if (py > 0) stack.push(p - w);
+        if (py < h - 1) stack.push(p + w);
+      }
+      var frac = removed / (w * h);
+      if (frac < 0.03 || frac > 0.92) return { canvas: c, mode: "busy" };
+      /* erode alpha edge 1px so no background fringe rides on product */
+      var srcA = new Uint8Array(w * h);
+      for (i = 0; i < w * h; i++) srcA[i] = d[i * 4 + 3];
+      for (y = 1; y < h - 1; y++) for (x = 1; x < w - 1; x++) {
+        i = y * w + x;
+        if (srcA[i] > 0 && (srcA[i - 1] === 0 || srcA[i + 1] === 0 ||
+            srcA[i - w] === 0 || srcA[i + w] === 0)) d[i * 4 + 3] = 0;
+      }
+      cx.putImageData(id, 0, 0);
+      return { canvas: c, mode: "knockout" };
+    } catch (e) { return { canvas: c, mode: "busy" }; }
+  }
+  function productSceneComposite(sceneImg, productImg) {
+    var W = sceneImg.naturalWidth || sceneImg.width;
+    var H = sceneImg.naturalHeight || sceneImg.height;
+    var cut = productCutoutCanvas(productImg);
+    var pw0 = cut.canvas.width, ph0 = cut.canvas.height;
+    var sc = Math.min((W * 0.72) / pw0, (H * 0.68) / ph0);
+    var pw = Math.max(8, Math.round(pw0 * sc)), ph = Math.max(8, Math.round(ph0 * sc));
+    var px = Math.round((W - pw) / 2), py = Math.round(H * 0.86 - ph);
+    var c = document.createElement("canvas"); c.width = W; c.height = H;
+    var cx = c.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(sceneImg, 0, 0, W, H);
+    if (cut.mode !== "busy") {
+      /* contact shadow from silhouette, drawn BEFORE product: shadow can
+         only show outside the product, product pixels stay exact */
+      try {
+        var sh = document.createElement("canvas"); sh.width = pw; sh.height = ph;
+        var shx = sh.getContext("2d");
+        shx.drawImage(cut.canvas, 0, 0, pw, ph);
+        shx.globalCompositeOperation = "source-in";
+        shx.fillStyle = "rgba(0,0,0,0.85)"; shx.fillRect(0, 0, pw, ph);
+        cx.save();
+        try { cx.filter = "blur(" + Math.max(6, Math.round(W * 0.012)) + "px)"; } catch (eF) {}
+        cx.globalAlpha = 0.35;
+        cx.drawImage(sh, px, py + Math.round(ph * 0.035), pw, ph);
+        cx.restore();
+      } catch (eS) {}
+    }
+    cx.drawImage(cut.canvas, 0, 0, pw0, ph0, px, py, pw, ph);
+    return { canvas: c, mode: cut.mode, rect: [px, py, pw, ph] };
+  }
+  var PRODUCT_SCENE_PROMPT = "Empty background scene only, absolutely no product, no bottle, no packaging, no object in the centre, clear empty space in the middle and foreground surface ready for a product to be placed later, no text, no logo, no watermark: ";
+
   /* ---- Muse Product Image: upload product -> scene generate ---- */
-  var museProductRef = "";
+  var museProductRef = ""; var museProductImg = null;
   if ($("museProdFile")) $("museProdFile").addEventListener("change", function () {
     var file = this.files && this.files[0];
     if (!file) return;
@@ -995,6 +1089,7 @@
         cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, c.width, c.height);
         cx.drawImage(img, 0, 0, c.width, c.height);
         museProductRef = c.toDataURL("image/jpeg", 0.92).split(",")[1];
+        museProductImg = img; /* ORIGINAL pixels kept for composite-back */
         if ($("museProdPreview")) { $("museProdPreview").src = reader.result; $("museProdPreview").style.display = "block"; }
         setStatus("Product ready ✓ " + (file.name || "") + " — scene prompt likhe Generate korun.", "ok");
       };
@@ -1008,14 +1103,26 @@
     if (!museProductRef) { setStatus("Age product image upload korun.", "err"); return; }
     if (!prompt) { setStatus("Scene/background prompt likhun — jemon: wooden table, cafe background.", "err"); return; }
     var ratio = $("museProdRatio").value, btn = $("museProdGen");
-    btn.disabled = true; setStatus("Product scene generate korche (" + ratio + ")… 15-45 sec lagte pare");
-    musePost({ action: "aiImage", prompt: prompt, ratio: ratio, refImage: museProductRef }, function (d) {
+    btn.disabled = true; setStatus("Product scene generate korche (" + ratio + ")… product exact thakbe, AI shudhu background banabe");
+    /* AI = empty scene only (no refImage: flux must not redraw product);
+       original product pixels composited back exactly on top. */
+    musePost({ action: "aiImage", prompt: PRODUCT_SCENE_PROMPT + prompt, ratio: ratio }, function (d) {
       btn.disabled = false;
       if (!d || !d.ok || !d.image) { setStatus("⚠ Generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.", "err"); return; }
-      try {
-        var escPath = museWriteTempImage(d.image, "design360n_muse_product.png");
-        run('auraPlaceImageLayer("' + escPath + '", "Muse Product Scene ' + ratio + '")', "Product scene layer bosano hoyeche ✓");
-      } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+      var scene = new Image();
+      scene.onload = function () {
+        try {
+          var comp = productSceneComposite(scene, museProductImg);
+          var b64 = comp.canvas.toDataURL("image/png").split(",")[1];
+          var escPath = museWriteTempImage(b64, "design360n_muse_product.png");
+          run('auraPlaceImageLayer("' + escPath + '", "Muse Product Scene ' + ratio + '")',
+              comp.mode === "busy"
+                ? "Product scene bosano hoyeche ✓ Product exact ache, kintu background busy bole product photo shoho boseche — transparent PNG ba plain background-er product dile shudhu product bosbe."
+                : "Product scene bosano hoyeche ✓ Product/text ekdom exact, AI shudhu background baniyeche.");
+        } catch (e) { setStatus("Error: Image bosate problem — " + e.message, "err"); }
+      };
+      scene.onerror = function () { setStatus("⚠ Scene load hoyni — abar try korun.", "err"); };
+      scene.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
     });
   });
   if ($("museExpRun")) $("museExpRun").addEventListener("click", function () {
@@ -1047,7 +1154,7 @@
   /* v2.91: strong default outpaint instruction sent in the prompt field
      itself, so quality does not depend on the undeployed worker prompt.
      Worker slices userPrompt to 300 chars: default first, user appended. */
-  var EXPAND_DEFAULT_PROMPT = "Fill ONLY the blank white/selected area, continuing the same scene, light, colours, floor, walls and materials naturally. Keep existing photo content exactly unchanged, same position and scale. No white band, seam, frame, duplicated furniture, text or watermark. Photorealistic, sharp.";
+  var EXPAND_DEFAULT_PROMPT = "Fill ONLY blank/selected area, continuing same scene, light, colours and materials. Product, packaging, label, logo, text: keep identical, never redraw/replace/move product, no new text. No white band, seam, frame, duplicate furniture, watermark. Photorealistic.";
   function expandPrompt(userPrompt) {
     var u = (userPrompt || "").trim();
     var p = EXPAND_DEFAULT_PROMPT + (u ? " " + u : "");
@@ -1094,28 +1201,39 @@
   }
   /* 1px near-invisible alpha at corners so Photoshop layer bounds = full
      PNG rect (bounds-fit placement otherwise stretches one-sided pads). */
-  function expandCornerAlpha(canvas) {
+  function expandCornerAlpha(canvas, refCanvas) {
+    /* alpha=2 corner so PS layer bounds = full PNG; RGB copied from the
+       reference (original/input) corner so the 2/255 blend over an
+       original corner pixel reproduces that pixel, never AI colour. */
     try {
       var cx = canvas.getContext("2d");
       var id = cx.getImageData(0, 0, canvas.width, canvas.height), d = id.data;
+      var rd = null;
+      if (refCanvas) {
+        var rc = document.createElement("canvas");
+        rc.width = canvas.width; rc.height = canvas.height;
+        rc.getContext("2d").drawImage(refCanvas, 0, 0, canvas.width, canvas.height);
+        rd = rc.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      }
       var pts = [0, canvas.width - 1, (canvas.height - 1) * canvas.width,
                  canvas.height * canvas.width - 1];
-      for (var k = 0; k < pts.length; k++) { var i = pts[k] * 4; if (d[i + 3] < 2) d[i + 3] = 2; }
+      for (var k = 0; k < pts.length; k++) { var i = pts[k] * 4;
+        if (d[i + 3] < 2) { d[i + 3] = 2;
+          if (rd) { d[i] = rd[i]; d[i + 1] = rd[i + 1]; d[i + 2] = rd[i + 2]; } } }
       cx.putImageData(id, 0, 0);
     } catch (e) {}
     return canvas;
   }
 
-  /* Expand composite (SEAM FIX): AI canvas is exactly tw x th with the
-     original at (pl,pt) sized dw x dh. Tone-match the expanded area to
-     the original edge medians (capped, decaying away from the edge) and
-     feather ONLY inside original edges that were actually expanded —
-     feathering all four edges (old code) blended the AI's regenerated
-     scene over the untouched edges and produced the visible seam line
-     across carpet/floor plus ghost/duplicate furniture. holeOnly=true
-     (Photoshop): return the AI layer with an alpha hole so the full-res
-     original below shows through. */
-  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly) {
+  /* Expand composite (PRODUCT/TEXT EXACT, v2.92/v17.7.36): AI layer alpha
+     is ZERO over the original rect (plus a 3px guard into the pad, so a
+     1-2px placement/resize shift can never put AI pixels over product or
+     text). Feather ramps ONLY on the AI/pad side of the boundary, never
+     into original pixels. Tone-match touches pad pixels only. holeOnly:
+     AI layer with alpha hole, original layer/object below untouched.
+     holeRects (optional): array of [x,y,w,h] original-content rects in
+     canvas coords (stitched white-band case); alpha zero inside all. */
+  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly, holeRects) {
     var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
     var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
     cx.drawImage(ai, 0, 0, tw, th);
@@ -1139,6 +1257,7 @@
       function toneDiff(om, am) { var d = [0, 0, 0], c;
         for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
       var b = 20, x, y, i, c, d, wgt;
+      /* tone-match: pad pixels ONLY (y<pt, y>=pt+dh, x<pl, x>=pl+dw) */
       if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
                                  medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
         for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
@@ -1155,26 +1274,42 @@
                                  medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
         for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      var pads = [];
-      if (pt > 0) pads.push(pt); if (pt + dh < th) pads.push(th - pt - dh);
-      if (pl > 0) pads.push(pl); if (pl + dw < tw) pads.push(tw - pl - dw);
-      var minPad = pads.length ? Math.min.apply(null, pads) : 0;
-      var f = Math.round(Math.max(16, Math.min(48, Math.min(dw, dh) * 0.07)));
-      if (minPad > 0) f = Math.min(f, Math.max(12, Math.round(minPad * 0.9)));
+      var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
+      var guard = 2, f = 5;
+      function distToRects(x, y) {
+        var best = 1e9, r, dx, dy, dd;
+        for (r = 0; r < rects.length; r++) {
+          dx = Math.max(rects[r][0] - x, 0, x - (rects[r][0] + rects[r][2] - 1));
+          dy = Math.max(rects[r][1] - y, 0, y - (rects[r][1] + rects[r][3] - 1));
+          dd = Math.max(dx, dy);
+          if (dd < best) best = dd;
+        }
+        return best;
+      }
       for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
         i = (y * tw + x) * 4;
-        var alpha = 0;
-        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
-          alpha = 1;
-          if (pt > 0 && y - pt < f) alpha = Math.min(alpha, (y - pt + 1) / (f + 1));
-          if (pt + dh < th && pt + dh - 1 - y < f) alpha = Math.min(alpha, (pt + dh - y) / (f + 1));
-          if (pl > 0 && x - pl < f) alpha = Math.min(alpha, (x - pl + 1) / (f + 1));
-          if (pl + dw < tw && pl + dw - 1 - x < f) alpha = Math.min(alpha, (pl + dw - x) / (f + 1));
+        var dist = distToRects(x, y); /* 0 = inside original content */
+        if (dist === 0) {
+          if (holeOnly) { a[i + 3] = 0; }
+          else if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
+            var oi0 = ((y - pt) * dw + (x - pl)) * 4;
+            for (c = 0; c < 3; c++) a[i + c] = o[oi0 + c];
+            a[i + 3] = 255;
+          } else { a[i + 3] = 255; }
+        } else {
+          /* pad side only: full alpha, RGB blends from edge-extended
+             original colour (guard strip) to AI — no transparent/white
+             seam line, and zero AI pixels over original content. */
+          var aiAlpha = Math.max(0, Math.min(1, (dist - guard) / f));
+          /* sample edge colour 6px INSIDE original: source edge row is
+             often a light/white border that would streak as a seam line */
+          var ex = Math.max(6, Math.min(dw - 7, x - pl));
+          var ey = Math.max(6, Math.min(dh - 7, y - pt));
+          var oi = (ey * dw + ex) * 4;
+          for (c = 0; c < 3; c++)
+            a[i + c] = Math.round(o[oi + c] * (1 - aiAlpha) + a[i + c] * aiAlpha);
+          a[i + 3] = 255;
         }
-        if (holeOnly) { a[i + 3] = Math.round(255 * (1 - alpha)); }
-        else if (alpha > 0) { var oi = ((y - pt) * dw + (x - pl)) * 4;
-          for (c = 0; c < 3; c++) a[i + c] = a[i + c] * (1 - alpha) + o[oi + c] * alpha;
-          a[i + 3] = 255; }
       }
       cx.putImageData(A, 0, 0);
     } catch (e) {}
@@ -1214,8 +1349,8 @@
       function colWhiteFrac(x) { var n = 0, t = 0;
         for (var y = 0; y < h; y += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
       var keepRows = [], keepCols = [], y, x;
-      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.75) keepRows.push(y);
-      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.75) keepCols.push(x);
+      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.995) keepRows.push(y);
+      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.995) keepCols.push(x);
       if (keepRows.length < h * 0.4) { keepRows = []; for (y = 0; y < h; y++) keepRows.push(y); }
       if (keepCols.length < w * 0.4) { keepCols = []; for (x = 0; x < w; x++) keepCols.push(x); }
       /* trim uniform dark/white edge frame (screenshot UI bar etc.) */
@@ -1247,6 +1382,7 @@
       var contiguous = function (a) { return a.length === a[a.length - 1] - a[0] + 1; };
       return { canvas: oc, left: keepCols[0], top: keepRows[0],
                width: oc.width, height: oc.height, srcW: w, srcH: h,
+               rowSegs: segs(keepRows), colSegs: segs(keepCols),
                internal: !(contiguous(keepRows) && contiguous(keepCols)),
                removed: (h - keepRows.length) + (w - keepCols.length) };
     } catch (e) { return null; }
@@ -1294,13 +1430,13 @@
              instead of the strip showing white through the hole. If a
              white band was stitched out from the MIDDLE, mapping is
              impossible: place a full composite layer over everything. */
-          var effL = 0, effT = 0, effW = docW, effH = docH, fullCover = false;
+          var effL = 0, effT = 0, effW = docW, effH = docH, holeRects = null;
           if (cleanedSrc && !cleanedSrc.internal) {
             effL = Math.round(cleanedSrc.left * docW / cleanedSrc.srcW);
             effT = Math.round(cleanedSrc.top * docH / cleanedSrc.srcH);
             effW = Math.round(cleanedSrc.width * docW / cleanedSrc.srcW);
             effH = Math.round(cleanedSrc.height * docH / cleanedSrc.srcH);
-          } else if (cleanedSrc && cleanedSrc.internal) { fullCover = true; }
+          }
           /* SEAM FIX: canvas max-dim exactly 1024 (flux reference = full
              canvas, output = canvas size; old 512px ref + bigger output
              made flux regenerate a shifted scene -> seam/duplicates) */
@@ -1317,7 +1453,27 @@
           /* WHITE pad (v2.89): flux fills white with new scene; mirrored
              pad was preserved as duplicates. Cleaned original centred. */
           ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, tw, th);
-          ctx.drawImage(srcImgPS, 0, 0, sw, sh, pl, pt, dw, dh);
+          if (cleanedSrc && cleanedSrc.internal && cleanedSrc.rowSegs) {
+            /* white band stitched out of the MIDDLE: draw each original
+               segment at its TRUE position, hole over every segment —
+               AI fills pad + band only, product/text never covered. */
+            holeRects = [];
+            cleanedSrc.rowSegs.forEach(function (rs) {
+              cleanedSrc.colSegs.forEach(function (cs2) {
+                var hx = Math.round((dpl + cs2[0] * docW / cleanedSrc.srcW) * kx);
+                var hy = Math.round((dpt + rs[0] * docH / cleanedSrc.srcH) * ky);
+                var hw = Math.max(1, Math.round((cs2[1] - cs2[0] + 1) * docW / cleanedSrc.srcW * kx));
+                var hh = Math.max(1, Math.round((rs[1] - rs[0] + 1) * docH / cleanedSrc.srcH * ky));
+                holeRects.push([hx, hy, hw, hh]);
+                ctx.drawImage(img, cs2[0], rs[0], cs2[1] - cs2[0] + 1, rs[1] - rs[0] + 1,
+                              hx, hy, hw, hh);
+              });
+            });
+            pl = Math.round(dpl * kx); pt = Math.round(dpt * ky);
+            dw = Math.max(8, Math.round(docW * kx)); dh = Math.max(8, Math.round(docH * ky));
+          } else {
+            ctx.drawImage(srcImgPS, 0, 0, sw, sh, pl, pt, dw, dh);
+          }
           var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
           var mctx = mc.getContext("2d");
           mctx.fillStyle = "#ffffff"; mctx.fillRect(0, 0, tw, th);
@@ -1355,8 +1511,8 @@
                   fail("⚠ AI expand-e sada band asche, tai result bosai nai. Abar try korun, ba Selection Expand use korun (khali jayga select kore).");
                   return;
                 }
-                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, !fullCover);
-                expandCornerAlpha(comp);
+                var comp = expandCompositeCanvas(ai, srcImgPS, tw, th, dw, dh, pl, pt, true, holeRects);
+                expandCornerAlpha(comp, c);
                 var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_expand.png");
                 fsMod.writeFileSync(outPath, Buffer.from(comp.toDataURL("image/png").split(",")[1], "base64"));
                 var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -1399,10 +1555,74 @@
     var id = cx.getImageData(0, 0, tw, th), d = id.data;
     for (var i = 0; i < d.length; i += 4) {
       var lum = Math.max(d[i], d[i + 1], d[i + 2]);
-      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = lum;
+      /* erode remap: blurred mask alpha must be 0 OUTSIDE the selection
+         so AI never blends over product/text next to the selection;
+         feather lives inside the selected area only. */
+      var av = Math.max(0, Math.min(255, Math.round((lum - 150) / 105 * 255)));
+      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = av;
     }
     cx.putImageData(id, 0, 0);
     return c;
+  }
+
+  /* Selection composite (PRODUCT/TEXT EXACT): alpha 0 outside selection;
+     inside, feather strip RGB blends from nearest outside-selection
+     original colour (BFS edge propagation) to AI at FULL alpha, so no
+     white halo over the empty area below and no AI over product/text. */
+  function selectionCompositeCanvas(ai, compImg, maskImg, tw, th, featherPx) {
+    var out = document.createElement("canvas"); out.width = tw; out.height = th;
+    var octx = out.getContext("2d"); octx.imageSmoothingQuality = "high";
+    octx.drawImage(ai, 0, 0, tw, th);
+    var cc = document.createElement("canvas"); cc.width = tw; cc.height = th;
+    cc.getContext("2d").drawImage(compImg, 0, 0, tw, th);
+    var mc = document.createElement("canvas"); mc.width = tw; mc.height = th;
+    mc.getContext("2d").drawImage(maskImg, 0, 0, tw, th);
+    var A = octx.getImageData(0, 0, tw, th), a = A.data;
+    var cd = cc.getContext("2d").getImageData(0, 0, tw, th).data;
+    var md = mc.getContext("2d").getImageData(0, 0, tw, th).data;
+    var N = tw * th, sel = new Uint8Array(N), base = new Float32Array(N * 3);
+    var depth = new Int16Array(N), queue = [], i, x, y;
+    for (i = 0; i < N; i++) {
+      sel[i] = md[i * 4] > 128 ? 1 : 0;
+      depth[i] = sel[i] ? -1 : 0;
+      if (!sel[i]) { base[i*3] = cd[i*4]; base[i*3+1] = cd[i*4+1]; base[i*3+2] = cd[i*4+2]; }
+    }
+    for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
+      i = y * tw + x;
+      if (sel[i] && ((x > 0 && !sel[i-1]) || (x < tw-1 && !sel[i+1]) ||
+                     (y > 0 && !sel[i-tw]) || (y < th-1 && !sel[i+tw]))) {
+        depth[i] = 1;
+        var nb = !sel[i-1] && x > 0 ? i-1 : (!sel[i+1] && x < tw-1 ? i+1 :
+                 (!sel[i-tw] && y > 0 ? i-tw : i+tw));
+        base[i*3] = base[nb*3]; base[i*3+1] = base[nb*3+1]; base[i*3+2] = base[nb*3+2];
+        queue.push(i);
+      }
+    }
+    var maxDepth = Math.max(6, featherPx * 2), head = 0;
+    while (head < queue.length) {
+      i = queue[head++]; x = i % tw; y = (i - x) / tw;
+      if (depth[i] >= maxDepth) continue;
+      var nbs = [x > 0 ? i-1 : -1, x < tw-1 ? i+1 : -1, y > 0 ? i-tw : -1, y < th-1 ? i+tw : -1];
+      for (var k = 0; k < 4; k++) {
+        var n = nbs[k];
+        if (n >= 0 && sel[n] && depth[n] < 0) {
+          depth[n] = depth[i] + 1;
+          base[n*3] = base[i*3]; base[n*3+1] = base[i*3+1]; base[n*3+2] = base[i*3+2];
+          queue.push(n);
+        }
+      }
+    }
+    for (i = 0; i < N; i++) {
+      var j = i * 4;
+      if (!sel[i]) { a[j + 3] = 0; continue; }
+      var dd = depth[i] < 0 ? maxDepth : depth[i];
+      var aiAlpha = Math.max(0, Math.min(1, (dd - 2) / Math.max(4, featherPx)));
+      for (var c = 0; c < 3; c++)
+        a[j + c] = Math.round(base[i*3+c] * (1 - aiAlpha) + a[j + c] * aiAlpha);
+      a[j + 3] = 255;
+    }
+    octx.putImageData(A, 0, 0);
+    return out;
   }
   function runSelectionExpand(btn) {
     btn.disabled = true;
@@ -1450,6 +1670,25 @@
           mctx.fillStyle = "#000000"; mctx.fillRect(0, 0, tw, th);
           mctx.drawImage(maskImg, 0, 0, tw, th);
           var maskData = mctx.getImageData(0, 0, tw, th).data;
+          /* PRODUCT/TEXT guard: selection covering existing content will
+             change that content. Warn in Banglish, require 2nd click. */
+          try {
+            var cd = ctx.getImageData(0, 0, tw, th).data;
+            var selN = 0, contentN = 0;
+            for (var pi = 0; pi < tw * th; pi += 3) {
+              var pj = pi * 4;
+              if (maskData[pj] <= 128) continue;
+              selN++;
+              if (cd[pj + 3] > 10 && !(cd[pj] >= 246 && cd[pj + 1] >= 246 && cd[pj + 2] >= 246)) contentN++;
+            }
+            var contentFrac = selN ? contentN / selN : 0;
+            var selKey = [selL, selT, selR, selB, docW, docH].join(",");
+            if (contentFrac > 0.2 && runSelectionExpand._confirmKey !== selKey) {
+              runSelectionExpand._confirmKey = selKey;
+              fail("⚠ Selection-er vitore product/text/content ache — Selection Expand korle oi ongsho CHANGE hobe. Product/text thik rakhte shudhu khali jayga select korun. Tobu korte chaile abar Selection Expand chap din.");
+              return;
+            }
+          } catch (eWarn) {}
           var canvasB64 = c.toDataURL("image/jpeg", 0.95).split(",")[1];
           var maskB64 = mc.toDataURL("image/png").split(",")[1];
           setStatus("Selection Expand korche… 15-45 sec lagte pare");
@@ -1479,14 +1718,9 @@
                     fail("⚠ AI sada band dicche, tai result bosai nai. Selection-ta ektu boro kore (image-er edge shoho) abar try korun.");
                     return;
                   }
-                  /* result ONLY inside selection, feathered; new layer */
-                  var out = document.createElement("canvas"); out.width = tw; out.height = th;
-                  var octx = out.getContext("2d"); octx.imageSmoothingQuality = "high";
-                  octx.drawImage(ai, 0, 0, tw, th);
-                  octx.globalCompositeOperation = "destination-in";
-                  octx.drawImage(maskAlphaCanvas(maskImg, tw, th, feather), 0, 0);
-                  octx.globalCompositeOperation = "source-over";
-                  expandCornerAlpha(out);
+                  /* result ONLY inside selection; new layer */
+                  var out = selectionCompositeCanvas(ai, compImg, maskImg, tw, th, feather);
+                  expandCornerAlpha(out, c);
                   var outPath = pathMod.join(osMod.tmpdir(), "design360n_sel_expand.png");
                   fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
                   var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -1554,8 +1788,8 @@
     }
     var userPrompt = $("genPrompt") ? ($("genPrompt").value || "").trim() : "";
     var finalPrompt = userPrompt
-      ? ("Edit this poster/photo realistically: " + userPrompt + ". Keep the main subject crisp and natural, seamlessly fill any white or empty margins with matching realistic background texture and lighting.")
-      : "Seamlessly expand and fill all white or empty margins/sidebars of this image with ultra-realistic matching background texture, lighting, and natural film grain. Keep the central subject, text, and composition 100% identical and untouched.";
+      ? ("Fill only white/empty margins realistically: " + userPrompt + ". Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.")
+      : "Seamlessly expand and fill all white or empty margins/sidebars with ultra-realistic matching background texture and lighting. Product, packaging, label, logo and all text must stay identical — do not redraw, replace or move the product, add no new text.";
 
     setStatus("Exporting canvas for Gemini AI…");
     cs.evalScript("auraExportTempCanvas()", function (res) {
@@ -1601,10 +1835,55 @@
           }
         }
         if (!outB64) { setStatus("Error: Gemini API returned no image. Try a clearer prompt or check API quota.", "err"); return; }
-        var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_out.png");
-        fsMod.writeFileSync(outPath, Buffer.from(outB64, "base64"));
-        var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        run('auraPlaceTempAIResult("' + escOut + '", "Design360n Gemini AI Fill")', "Gemini AI Fill placed!");
+        /* PRODUCT/TEXT EXACT: AI layer alpha only where the original
+           canvas is blank (white/transparent margin); original layer
+           below untouched, feather inside the blank area only. */
+        var origImg = new Image(), aiImg = new Image(), loadedN = 0;
+        function geminiComposite() {
+          if (++loadedN < 2) return;
+          try {
+            var W = origImg.naturalWidth, H = origImg.naturalHeight;
+            var oc = document.createElement("canvas"); oc.width = W; oc.height = H;
+            oc.getContext("2d").drawImage(origImg, 0, 0);
+            var od = oc.getContext("2d").getImageData(0, 0, W, H).data;
+            var mc = document.createElement("canvas"); mc.width = W; mc.height = H;
+            var mctx = mc.getContext("2d");
+            var mid = mctx.createImageData(W, H), md = mid.data;
+            var blankN = 0;
+            for (var i = 0; i < W * H; i++) {
+              var j = i * 4;
+              var blank = od[j + 3] < 12 || (od[j] >= 248 && od[j + 1] >= 248 && od[j + 2] >= 248);
+              if (blank) blankN++;
+              md[j] = md[j + 1] = md[j + 2] = blank ? 255 : 0; md[j + 3] = 255;
+            }
+            if (blankN < W * H * 0.01) {
+              setStatus("⚠ Canvas-e khali/sada margin nai — product/text exact rakhte Gemini fill bosai nai. Canvas boro kore khali jayga rekhe abar try korun, ba Selection Expand use korun.", "err");
+              return;
+            }
+            mctx.putImageData(mid, 0, 0);
+            var out = document.createElement("canvas"); out.width = W; out.height = H;
+            var octx = out.getContext("2d"); octx.imageSmoothingQuality = "high";
+            octx.drawImage(aiImg, 0, 0, W, H);
+            octx.globalCompositeOperation = "destination-in";
+            octx.drawImage(maskAlphaCanvas(mc, W, H, Math.max(3, Math.round(Math.min(W, H) * 0.008))), 0, 0);
+            octx.globalCompositeOperation = "source-over";
+            expandCornerAlpha(out, oc);
+            var outPath = pathMod.join(osMod.tmpdir(), "design360n_ai_out.png");
+            fsMod.writeFileSync(outPath, Buffer.from(out.toDataURL("image/png").split(",")[1], "base64"));
+            var escOut = outPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+            cs.evalScript("auraDocSize()", function (res2) {
+              var m2 = String(res2 || "").match(/^(\d+)\|(\d+)$/);
+              if (m2) run('auraPlaceAIResultExact("' + escOut + '", "Design360n Gemini AI Fill", 0, 0, ' +
+                          m2[1] + ", " + m2[2] + ")",
+                          "Gemini AI Fill placed — product/text exact, AI shudhu khali margin-e ✓");
+              else run('auraPlaceTempAIResult("' + escOut + '", "Design360n Gemini AI Fill")', "Gemini AI Fill placed!");
+            });
+          } catch (eG) { setStatus("Error: Gemini result sajate problem — " + eG.message, "err"); }
+        }
+        origImg.onload = geminiComposite; aiImg.onload = geminiComposite;
+        origImg.onerror = aiImg.onerror = function () { setStatus("⚠ Gemini result load hoyni — abar try korun.", "err"); };
+        origImg.src = "data:image/png;base64," + b64;
+        aiImg.src = "data:image/png;base64," + outB64;
       })
       .catch(function (err) {
         setStatus("Error: Network/Gemini API call failed — " + err.message, "err");

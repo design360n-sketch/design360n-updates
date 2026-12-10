@@ -165,16 +165,15 @@
 
 
 
-  /* Expand composite (SEAM FIX): AI canvas is exactly tw x th with the
-     original at (pl,pt) sized dw x dh. Tone-match the expanded area to
-     the original edge medians (capped, decaying away from the edge) and
-     feather ONLY inside original edges that were actually expanded —
-     feathering all four edges (old code) blended the AI's regenerated
-     scene over the untouched edges and produced the visible seam line
-     across carpet/floor plus ghost/duplicate furniture. holeOnly=true
-     (Photoshop): return the AI layer with an alpha hole so the full-res
-     original below shows through. */
-  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly) {
+  /* Expand composite (PRODUCT/TEXT EXACT, v2.92/v17.7.36): AI layer alpha
+     is ZERO over the original rect (plus a 3px guard into the pad, so a
+     1-2px placement/resize shift can never put AI pixels over product or
+     text). Feather ramps ONLY on the AI/pad side of the boundary, never
+     into original pixels. Tone-match touches pad pixels only. holeOnly:
+     AI layer with alpha hole, original layer/object below untouched.
+     holeRects (optional): array of [x,y,w,h] original-content rects in
+     canvas coords (stitched white-band case); alpha zero inside all. */
+  function expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, holeOnly, holeRects) {
     var comp = document.createElement("canvas"); comp.width = tw; comp.height = th;
     var cx = comp.getContext("2d"); cx.imageSmoothingQuality = "high";
     cx.drawImage(ai, 0, 0, tw, th);
@@ -198,6 +197,7 @@
       function toneDiff(om, am) { var d = [0, 0, 0], c;
         for (c = 0; c < 3; c++) d[c] = Math.max(-12, Math.min(12, om[c] - am[c])); return d; }
       var b = 20, x, y, i, c, d, wgt;
+      /* tone-match: pad pixels ONLY (y<pt, y>=pt+dh, x<pl, x>=pl+dw) */
       if (pt > 0) { d = toneDiff(medianBand(o, dw, 0, 0, dw, Math.min(b, dh)),
                                  medianBand(a, tw, 0, Math.max(0, pt - b), tw, pt));
         for (y = 0; y < pt; y++) { wgt = Math.exp(-(pt - 1 - y) / 80);
@@ -214,70 +214,47 @@
                                  medianBand(a, tw, pl + dw, pt, Math.min(tw, pl + dw + b), pt + dh));
         for (x = pl + dw; x < tw; x++) { wgt = Math.exp(-(x - pl - dw) / 80);
           for (y = pt; y < pt + dh; y++) { i = (y * tw + x) * 4; for (c = 0; c < 3; c++) a[i + c] += d[c] * wgt; } } }
-      var pads = [];
-      if (pt > 0) pads.push(pt); if (pt + dh < th) pads.push(th - pt - dh);
-      if (pl > 0) pads.push(pl); if (pl + dw < tw) pads.push(tw - pl - dw);
-      var minPad = pads.length ? Math.min.apply(null, pads) : 0;
-      var f = Math.round(Math.max(16, Math.min(48, Math.min(dw, dh) * 0.07)));
-      if (minPad > 0) f = Math.min(f, Math.max(12, Math.round(minPad * 0.9)));
+      var rects = (holeRects && holeRects.length) ? holeRects : [[pl, pt, dw, dh]];
+      var guard = 2, f = 5;
+      function distToRects(x, y) {
+        var best = 1e9, r, dx, dy, dd;
+        for (r = 0; r < rects.length; r++) {
+          dx = Math.max(rects[r][0] - x, 0, x - (rects[r][0] + rects[r][2] - 1));
+          dy = Math.max(rects[r][1] - y, 0, y - (rects[r][1] + rects[r][3] - 1));
+          dd = Math.max(dx, dy);
+          if (dd < best) best = dd;
+        }
+        return best;
+      }
       for (y = 0; y < th; y++) for (x = 0; x < tw; x++) {
         i = (y * tw + x) * 4;
-        var alpha = 0;
-        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
-          alpha = 1;
-          if (pt > 0 && y - pt < f) alpha = Math.min(alpha, (y - pt + 1) / (f + 1));
-          if (pt + dh < th && pt + dh - 1 - y < f) alpha = Math.min(alpha, (pt + dh - y) / (f + 1));
-          if (pl > 0 && x - pl < f) alpha = Math.min(alpha, (x - pl + 1) / (f + 1));
-          if (pl + dw < tw && pl + dw - 1 - x < f) alpha = Math.min(alpha, (pl + dw - x) / (f + 1));
+        var dist = distToRects(x, y); /* 0 = inside original content */
+        if (dist === 0) {
+          if (holeOnly) { a[i + 3] = 0; }
+          else if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) {
+            var oi0 = ((y - pt) * dw + (x - pl)) * 4;
+            for (c = 0; c < 3; c++) a[i + c] = o[oi0 + c];
+            a[i + 3] = 255;
+          } else { a[i + 3] = 255; }
+        } else {
+          /* pad side only: full alpha, RGB blends from edge-extended
+             original colour (guard strip) to AI — no transparent/white
+             seam line, and zero AI pixels over original content. */
+          var aiAlpha = Math.max(0, Math.min(1, (dist - guard) / f));
+          /* sample edge colour 6px INSIDE original: source edge row is
+             often a light/white border that would streak as a seam line */
+          var ex = Math.max(6, Math.min(dw - 7, x - pl));
+          var ey = Math.max(6, Math.min(dh - 7, y - pt));
+          var oi = (ey * dw + ex) * 4;
+          for (c = 0; c < 3; c++)
+            a[i + c] = Math.round(o[oi + c] * (1 - aiAlpha) + a[i + c] * aiAlpha);
+          a[i + 3] = 255;
         }
-        if (holeOnly) { a[i + 3] = Math.round(255 * (1 - alpha)); }
-        else if (alpha > 0) { var oi = ((y - pt) * dw + (x - pl)) * 4;
-          for (c = 0; c < 3; c++) a[i + c] = a[i + c] * (1 - alpha) + o[oi + c] * alpha;
-          a[i + 3] = 255; }
       }
       cx.putImageData(A, 0, 0);
     } catch (e) {}
     return comp;
   }
-
-  /* v17.7.35: strong default outpaint instruction in prompt field itself
-     (worker prompt update undeployed; worker slices prompt to 300 chars) */
-  var EXPAND_DEFAULT_PROMPT = "Fill ONLY the blank white/selected area, continuing the same scene, light, colours, floor, walls and materials naturally. Keep existing photo content exactly unchanged, same position and scale. No white band, seam, frame, duplicated furniture, text or watermark. Photorealistic, sharp.";
-  function expandPrompt(userPrompt) {
-    var u = (userPrompt || "").trim();
-    return (EXPAND_DEFAULT_PROMPT + (u ? " " + u : "")).slice(0, 300);
-  }
-  /* White-band guard: overall near-white frac in pad + any contiguous
-     near-white band (row/col >=85% white in pad) thicker than ~2%. */
-  function expandBlankCheck(ai, tw, th, dw, dh, pl, pt) {
-    try {
-      var c = document.createElement("canvas"); c.width = tw; c.height = th;
-      var cx = c.getContext("2d"); cx.drawImage(ai, 0, 0, tw, th);
-      var d = cx.getImageData(0, 0, tw, th).data;
-      var rowN = [], rowB = [], colN = [], colB = [], x, y, i;
-      for (y = 0; y < th; y++) { rowN.push(0); rowB.push(0); }
-      for (x = 0; x < tw; x++) { colN.push(0); colB.push(0); }
-      var n = 0, blank = 0;
-      for (y = 0; y < th; y += 2) for (x = 0; x < tw; x += 2) {
-        if (x >= pl && x < pl + dw && y >= pt && y < pt + dh) continue;
-        i = (y * tw + x) * 4; n++; rowN[y]++; colN[x]++;
-        if (d[i] >= 246 && d[i + 1] >= 246 && d[i + 2] >= 246) { blank++; rowB[y]++; colB[x]++; }
-      }
-      function maxBand(counts, blanks, minRun) {
-        var run = 0, best = 0, k;
-        for (k = 0; k < counts.length; k++) {
-          if (counts[k] >= 8 && blanks[k] / counts[k] >= 0.85) { run += 2; if (run > best) best = run; }
-          else run = 0;
-        }
-        return best >= minRun ? best : 0;
-      }
-      var frac = n ? blank / n : 0;
-      var band = Math.max(maxBand(rowN, rowB, Math.max(10, th * 0.02)),
-                          maxBand(colN, colB, Math.max(10, tw * 0.02)));
-      return { blank: frac > 0.4 || band > 0, frac: frac, band: band };
-    } catch (e) { return { blank: false, frac: 0, band: 0 }; }
-  }
-
   /* Fraction of the expanded (pad) area the model left near-white blank;
      >0.45 means it failed to fill — caller retries once. */
   function expandBlankFrac(ai, tw, th, dw, dh, pl, pt) {
@@ -312,8 +289,8 @@
       function colWhiteFrac(x) { var n = 0, t = 0;
         for (var y = 0; y < h; y += 2) { t++; if (nearWhite(px(x, y))) n++; } return n / t; }
       var keepRows = [], keepCols = [], y, x;
-      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.75) keepRows.push(y);
-      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.75) keepCols.push(x);
+      for (y = 0; y < h; y++) if (rowWhiteFrac(y) < 0.995) keepRows.push(y);
+      for (x = 0; x < w; x++) if (colWhiteFrac(x) < 0.995) keepCols.push(x);
       if (keepRows.length < h * 0.4) { keepRows = []; for (y = 0; y < h; y++) keepRows.push(y); }
       if (keepCols.length < w * 0.4) { keepCols = []; for (x = 0; x < w; x++) keepCols.push(x); }
       /* trim uniform dark/white edge frame (screenshot UI bar etc.) */
@@ -342,8 +319,10 @@
                          dx, dy, cs2[1]-cs2[0]+1, rs[1]-rs[0]+1);
           dx += cs2[1] - cs2[0] + 1; });
         dy += rs[1] - rs[0] + 1; });
+      var contiguous = function (a) { return a.length === a[a.length - 1] - a[0] + 1; };
       return { canvas: oc, left: keepCols[0], top: keepRows[0],
                width: oc.width, height: oc.height, srcW: w, srcH: h,
+               internal: !(contiguous(keepRows) && contiguous(keepCols)),
                removed: (h - keepRows.length) + (w - keepCols.length) };
     } catch (e) { return null; }
   }
@@ -377,8 +356,102 @@
                srcW: w, srcH: h };
     } catch (e) { return null; }
   }
+
+  /* ---- PRODUCT-EXACT generate (v2.92/v17.7.36) ----
+     AI generates an EMPTY scene only; the ORIGINAL product pixels are
+     composited back on top, uniform scale only, no tone/sharpen over the
+     product. Flux never redraws the product/label/text. Cutout: PNG alpha
+     if present; else edge flood-fill knockout for plain backgrounds;
+     busy background -> original photo placed as-is (product still exact)
+     and the caller shows a Banglish note. */
+  function productCutoutCanvas(img) {
+    var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+    var c = document.createElement("canvas"); c.width = w; c.height = h;
+    var cx = c.getContext("2d"); cx.drawImage(img, 0, 0);
+    try {
+      var id = cx.getImageData(0, 0, w, h), d = id.data, i, x, y;
+      var transparent = 0;
+      for (i = 3; i < d.length; i += 16) if (d[i] < 250) transparent++;
+      if (transparent > (d.length / 16) * 0.02) return { canvas: c, mode: "alpha" };
+      /* plain-background check: border colour spread */
+      var samples = [], step = Math.max(1, Math.floor(Math.max(w, h) / 60));
+      for (x = 0; x < w; x += step) { samples.push([x, 0]); samples.push([x, h - 1]); }
+      for (y = 0; y < h; y += step) { samples.push([0, y]); samples.push([w - 1, y]); }
+      var mean = [0, 0, 0], s2;
+      samples.forEach(function (p) { i = (p[1] * w + p[0]) * 4;
+        for (var ch = 0; ch < 3; ch++) mean[ch] += d[i + ch] / samples.length; });
+      var spread = 0;
+      samples.forEach(function (p) { i = (p[1] * w + p[0]) * 4; s2 = 0;
+        for (var ch = 0; ch < 3; ch++) s2 += Math.abs(d[i + ch] - mean[ch]);
+        spread += s2 / samples.length; });
+      if (spread > 55) return { canvas: c, mode: "busy" };
+      /* flood fill from borders through near-background colour */
+      var tol = 42, seen = new Uint8Array(w * h), stack = [];
+      function bgLike(px, py) { var j = (py * w + px) * 4;
+        return Math.abs(d[j] - mean[0]) + Math.abs(d[j + 1] - mean[1]) +
+               Math.abs(d[j + 2] - mean[2]) < tol * 3; }
+      for (x = 0; x < w; x++) { stack.push(x); stack.push((h - 1) * w + x); }
+      for (y = 0; y < h; y++) { stack.push(y * w); stack.push(y * w + w - 1); }
+      var removed = 0;
+      while (stack.length) {
+        var p = stack.pop();
+        if (seen[p]) continue; seen[p] = 1;
+        var px = p % w, py = (p - px) / w;
+        if (!bgLike(px, py)) continue;
+        d[p * 4 + 3] = 0; removed++;
+        if (px > 0) stack.push(p - 1);
+        if (px < w - 1) stack.push(p + 1);
+        if (py > 0) stack.push(p - w);
+        if (py < h - 1) stack.push(p + w);
+      }
+      var frac = removed / (w * h);
+      if (frac < 0.03 || frac > 0.92) return { canvas: c, mode: "busy" };
+      /* erode alpha edge 1px so no background fringe rides on product */
+      var srcA = new Uint8Array(w * h);
+      for (i = 0; i < w * h; i++) srcA[i] = d[i * 4 + 3];
+      for (y = 1; y < h - 1; y++) for (x = 1; x < w - 1; x++) {
+        i = y * w + x;
+        if (srcA[i] > 0 && (srcA[i - 1] === 0 || srcA[i + 1] === 0 ||
+            srcA[i - w] === 0 || srcA[i + w] === 0)) d[i * 4 + 3] = 0;
+      }
+      cx.putImageData(id, 0, 0);
+      return { canvas: c, mode: "knockout" };
+    } catch (e) { return { canvas: c, mode: "busy" }; }
+  }
+  function productSceneComposite(sceneImg, productImg) {
+    var W = sceneImg.naturalWidth || sceneImg.width;
+    var H = sceneImg.naturalHeight || sceneImg.height;
+    var cut = productCutoutCanvas(productImg);
+    var pw0 = cut.canvas.width, ph0 = cut.canvas.height;
+    var sc = Math.min((W * 0.72) / pw0, (H * 0.68) / ph0);
+    var pw = Math.max(8, Math.round(pw0 * sc)), ph = Math.max(8, Math.round(ph0 * sc));
+    var px = Math.round((W - pw) / 2), py = Math.round(H * 0.86 - ph);
+    var c = document.createElement("canvas"); c.width = W; c.height = H;
+    var cx = c.getContext("2d"); cx.imageSmoothingQuality = "high";
+    cx.drawImage(sceneImg, 0, 0, W, H);
+    if (cut.mode !== "busy") {
+      /* contact shadow from silhouette, drawn BEFORE product: shadow can
+         only show outside the product, product pixels stay exact */
+      try {
+        var sh = document.createElement("canvas"); sh.width = pw; sh.height = ph;
+        var shx = sh.getContext("2d");
+        shx.drawImage(cut.canvas, 0, 0, pw, ph);
+        shx.globalCompositeOperation = "source-in";
+        shx.fillStyle = "rgba(0,0,0,0.85)"; shx.fillRect(0, 0, pw, ph);
+        cx.save();
+        try { cx.filter = "blur(" + Math.max(6, Math.round(W * 0.012)) + "px)"; } catch (eF) {}
+        cx.globalAlpha = 0.35;
+        cx.drawImage(sh, px, py + Math.round(ph * 0.035), pw, ph);
+        cx.restore();
+      } catch (eS) {}
+    }
+    cx.drawImage(cut.canvas, 0, 0, pw0, ph0, px, py, pw, ph);
+    return { canvas: c, mode: cut.mode, rect: [px, py, pw, ph] };
+  }
+  var PRODUCT_SCENE_PROMPT = "Empty background scene only, absolutely no product, no bottle, no packaging, no object in the centre, clear empty space in the middle and foreground surface ready for a product to be placed later, no text, no logo, no watermark: ";
+
   /* product photo -> refImage (<=512px jpeg, flux reference limit) */
-  var productRefB64 = "", productName = "";
+  var productRefB64 = "", productName = "", productImg = null;
   function readProductFile(file, statusEl, previewEl, done) {
     if (!file) return;
     if (!/^image\//.test(file.type || "")) {
@@ -396,6 +469,7 @@
         cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, c.width, c.height);
         cx.drawImage(img, 0, 0, c.width, c.height);
         productRefB64 = c.toDataURL("image/jpeg", 0.92).split(",")[1];
+        productImg = img; /* ORIGINAL pixels kept for composite-back */
         productName = file.name || "product";
         if (previewEl) { previewEl.src = reader.result; previewEl.style.display = "block"; }
         if (statusEl) statusEl.textContent = "Product ready ✓ " + productName +
@@ -461,6 +535,10 @@
         try {
           var srcImg = img;
           var trimmed = cleanExpandSource(img) || trimWhiteFrame(img);
+          /* internal white band: do NOT stitch (stitched geometry would
+             misalign the alpha hole over the original object below and
+             AI could cover product/text) — expand around original as-is */
+          if (trimmed && trimmed.internal) trimmed = null;
           if (trimmed) {
             srcImg = trimmed.canvas;
             logStep("✓ Export-er sada frame trim korechi (" + trimmed.srcW + "×" + trimmed.srcH +
@@ -521,7 +599,7 @@
                   return;
                 }
                 btn.disabled = false;
-                var comp = expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, false);
+                var comp = expandCompositeCanvas(ai, srcImg, tw, th, dw, dh, pl, pt, true); /* alpha hole: original object below untouched, product/text exact */
                 var b64 = comp.toDataURL("image/png").split(",")[1];
                 if (geo.place && cs) {
                   var out = writeTempImage(b64, "design360n_muse_expand.png");
@@ -560,13 +638,28 @@
     var ratio = $("wsMuseProdRatio").value;
     btn.disabled = true;
     if (st) st.textContent = "Product scene generate korche (" + ratio + ")… 15-45 sec lagte pare";
-    musePost({ action: "aiImage", prompt: prompt, ratio: ratio, refImage: productRefB64 }, function (d) {
+    /* AI = empty scene only (no refImage: flux must not redraw product);
+       original product pixels composited back exactly on top. */
+    musePost({ action: "aiImage", prompt: PRODUCT_SCENE_PROMPT + prompt, ratio: ratio }, function (d) {
       btn.disabled = false;
       if (!d || !d.ok || !d.image) {
         if (st) st.textContent = "⚠ Generate hoyni: " + ((d && d.error) || "AI busy") + " — abar try korun.";
         return;
       }
-      placeMuseImage(d.image, "Muse Product Scene " + ratio, st);
+      var scene = new Image();
+      scene.onload = function () {
+        try {
+          var comp = productSceneComposite(scene, productImg);
+          var b64 = comp.canvas.toDataURL("image/png").split(",")[1];
+          placeMuseImage(b64, "Muse Product Scene " + ratio, st, function (msg) {
+            if (st) st.textContent = comp.mode === "busy"
+              ? "Product scene bosano hoyeche ✓ Product exact ache, kintu background busy bole product photo shoho boseche — transparent PNG ba plain background-er product dile shudhu product bosbe."
+              : "Product scene bosano hoyeche ✓ Product/text ekdom exact, AI shudhu background baniyeche.";
+          });
+        } catch (e) { if (st) st.textContent = "Error: Image bosate problem — " + e.message; }
+      };
+      scene.onerror = function () { if (st) st.textContent = "⚠ Scene load hoyni — abar try korun."; };
+      scene.src = "data:" + (d.mimeType || "image/png") + ";base64," + d.image;
     });
   });
 
