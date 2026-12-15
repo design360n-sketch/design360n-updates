@@ -152,6 +152,9 @@
     smooth: document.getElementById("strokeSmooth"),
     smoothVal: document.getElementById("strokeSmoothVal"),
     weight: document.getElementById("strokeWeight"),
+    thickness: document.getElementById("strokeThickness"),
+    thicknessVal: document.getElementById("strokeThicknessVal"),
+    matchWidth: document.getElementById("btnStrokeMatchWidth"),
     mergeGap: document.getElementById("strokeGap"),
     color: document.getElementById("strokeColor"),
     invert: document.getElementById("strokeInvert"),
@@ -191,8 +194,9 @@
     return {
       engine: els.engine ? els.engine.value : "vec_to_stroke",
       threshold: parseInt(els.threshold.value, 10) || 165,
-      smoothness: parseFloat(els.smooth.value) || 1.5,
+      smoothness: parseFloat(els.smooth.value) || 1.1,
       strokeWidth: parseFloat(els.weight.value) || 0,
+      strokeScale: els.thickness ? Number(els.thickness.value) / 100 : 1,
       mergeGap: Math.max(0, parseInt(els.mergeGap.value, 10) || 0),
       strokeColor: els.color.value || "#000000",
       invert: els.invert.checked
@@ -265,7 +269,7 @@
     }
     var scale = 120 / Math.max(box[2], box[3]);
     var width = box[2] * scale, height = box[3] * scale;
-    var weight = opts.strokeWidth > 0 ? opts.strokeWidth : 2;
+    var weight = Math.round((opts.strokeWidth > 0 ? opts.strokeWidth : 2) * opts.strokeScale * 100) / 100;
     var pathCount = 0;
     function clean(node, inheritedStroke) {
       var stroke = node.getAttribute("stroke") || inheritedStroke;
@@ -699,32 +703,36 @@
     lastGeneratedSVG = result.pathCount ? StrokeTracer.toSVG(result) : "";
     if (lastGeneratedSVG) showSVG(lastGeneratedSVG);
     else els.previewBox.textContent = "No ink detected. Adjust Threshold or Invert Ink.";
+    var thickness = result.minStrokeWidth === result.maxStrokeWidth ?
+      result.minStrokeWidth + "px" : result.minStrokeWidth + "–" + result.maxStrokeWidth + "px";
     els.previewStats.textContent = result.pathCount ?
-      result.iconCount + " icon(s) • " + result.pathCount + " paths • " + result.strokeWidth + "px" : "";
+      result.iconCount + " icon(s) • " + result.pathCount + " paths • " + thickness : "";
   }
 
   var lastPrepared = null;
   var refreshTimer;
+  var sourceTraceCache = null;
 
-  function tracePrepared(prep, opts) {
+  function traceSource(prep, opts) {
     var scaleX = prep.sourceWidth / prep.width, scaleY = prep.sourceHeight / prep.height;
-    if (opts.engine !== "vec_to_stroke" || (scaleX === 1 && scaleY === 1)) {
+    if (scaleX === 1 && scaleY === 1) {
       return StrokeTracer.traceImageData(prep.imgData, opts);
     }
     var scale = Math.max(prep.sourceWidth, prep.sourceHeight) / Math.max(prep.width, prep.height);
     var traceOpts = Object.assign({}, opts, {
       mergeGap: opts.mergeGap / scale,
-      smoothness: opts.smoothness / scale,
-      strokeWidth: 0
+      smoothness: opts.smoothness / scale
     });
     var result = StrokeTracer.traceImageData(prep.imgData, traceOpts);
     result.width = prep.sourceWidth;
     result.height = prep.sourceHeight;
     result.autoStrokeWidth = Math.round(result.autoStrokeWidth * scale * 100) / 100;
-    result.strokeWidth = opts.strokeWidth > 0 ? opts.strokeWidth : result.autoStrokeWidth;
+    result.strokeWidth = Math.round(result.strokeWidth * scale * 100) / 100;
+    result.minStrokeWidth = Math.round(result.minStrokeWidth * scale * 100) / 100;
+    result.maxStrokeWidth = Math.round(result.maxStrokeWidth * scale * 100) / 100;
     result.icons.forEach(function (icon) {
       icon.paths.forEach(function (path) {
-        if (path.strokeWidth) path.strokeWidth = opts.strokeWidth || Math.round(path.strokeWidth * scale * 100) / 100;
+        if (path.strokeWidth) path.strokeWidth = Math.round(path.strokeWidth * scale * 100) / 100;
         path.anchors.forEach(function (anchor) {
           [anchor.p, anchor.l, anchor.r].forEach(function (point) {
             point[0] *= scaleX;
@@ -734,6 +742,32 @@
       });
     });
     return result;
+  }
+
+  function tracePrepared(prep, opts) {
+    if (opts.engine !== "vec_to_stroke") return StrokeTracer.traceImageData(prep.imgData, opts);
+    var signature = [opts.threshold, opts.smoothness, opts.mergeGap, opts.invert].join("|");
+    if (!sourceTraceCache || sourceTraceCache.prep !== prep || sourceTraceCache.signature !== signature) {
+      var source = traceSource(prep, Object.assign({}, opts, { strokeWidth: 0, strokeScale: 1 }));
+      sourceTraceCache = { prep: prep, signature: signature, result: source };
+    }
+    var original = sourceTraceCache.result;
+    function weight(width) {
+      return Math.max(0.1, Math.round((opts.strokeWidth || width) * opts.strokeScale * 100) / 100);
+    }
+    return Object.assign({}, original, {
+      strokeColor: opts.strokeColor,
+      strokeWidth: weight(original.strokeWidth),
+      minStrokeWidth: original.pathCount ? weight(original.minStrokeWidth) : 0,
+      maxStrokeWidth: original.pathCount ? weight(original.maxStrokeWidth) : 0,
+      icons: original.icons.map(function (icon) {
+        return Object.assign({}, icon, {
+          paths: icon.paths.map(function (path) {
+            return Object.assign({}, path, { strokeWidth: weight(path.strokeWidth || original.strokeWidth) });
+          })
+        });
+      })
+    });
   }
 
   function setImagePreview(prep, name, path, opts) {
@@ -781,7 +815,8 @@
     }
   }
 
-  [els.engine, els.threshold, els.smooth, els.weight, els.mergeGap, els.color, els.invert].forEach(function (control) {
+  [els.engine, els.threshold, els.smooth, els.weight, els.thickness, els.mergeGap, els.color, els.invert].forEach(function (control) {
+    if (!control) return;
     control.addEventListener("input", schedulePreviewRefresh);
     control.addEventListener("change", schedulePreviewRefresh);
   });
@@ -860,6 +895,13 @@
 
   els.threshold.addEventListener("input", function () { els.threshVal.textContent = els.threshold.value; });
   els.smooth.addEventListener("input", function () { els.smoothVal.textContent = els.smooth.value; });
+  els.thickness.addEventListener("input", function () { els.thicknessVal.textContent = els.thickness.value + "%"; });
+  els.matchWidth.addEventListener("click", function () {
+    els.thickness.value = "100";
+    els.weight.value = "0";
+    els.thicknessVal.textContent = "100%";
+    schedulePreviewRefresh();
+  });
 
   // ==========================================================================
   // 6. OPEN SINGLE PREVIEW IN ILLUSTRATOR (ALL 6 ENGINES)

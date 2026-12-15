@@ -1,6 +1,6 @@
 {
   "baseUrl": "https://design360n-updates.design360n.workers.dev/workstation/",
-  "downloadUrl": "https://design360n-updates.design360n.workers.dev/Design360n_Workstation_v17.7.49_Installer.zip",
+  "downloadUrl": "https://design360n-updates.design360n.workers.dev/Design360n_Workstation_v17.7.51_Installer.zip",
   "files": [
     ".debug",
     "client/index.html",
@@ -27,7 +27,7 @@
     "client/js/bijoy.js",
     "client/js/muse-bijoy.js"
   ],
-  "notes": "v17.7.49: Stroke Converter — small icon upscale, icon group gap auto/manual, cleaner grouping; Cloudflare auto-update.",
-  "version": "17.7.49",
+  "notes": "v17.7.51: Stroke Converter — centerline thickness slider, match original width, fixed width in pt, curve smoothness control.",
+  "version": "17.7.51",
   "releaseDate": "2026-12-15"
 }

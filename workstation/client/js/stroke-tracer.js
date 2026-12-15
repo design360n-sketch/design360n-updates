@@ -132,6 +132,85 @@
     return Math.max(1, Math.min(24, Math.round((ink / sk) * 10) / 10));
   }
 
+  function medianWidth(samples) {
+    var widths = samples.map(function (sample) { return sample.width; });
+    widths.sort(function (a, b) { return a - b; });
+    var center = Math.floor(widths.length / 2);
+    return widths.length % 2 ? widths[center] : (widths[center - 1] + widths[center]) / 2;
+  }
+
+  // Measure perpendicular to the centerline so one thick icon does not widen
+  // nearby thin strokes. Skip bends and tips, where a cross-section is ambiguous.
+  function measureWidths(points, closed, bin, distances, w, h) {
+    var samples = [], n = points.length;
+    function coverage(x, y) {
+      var ix = Math.floor(x), iy = Math.floor(y);
+      if (ix < 0 || iy < 0 || ix >= w - 1 || iy >= h - 1) return 0;
+      var dx = x - ix, dy = y - iy, i = iy * w + ix;
+      return (1 - dy) * ((1 - dx) * bin[i] + dx * bin[i + 1]) +
+        dy * ((1 - dx) * bin[i + w] + dx * bin[i + w + 1]);
+    }
+    function edge(point, nx, ny, limit) {
+      var previous = coverage(point[0], point[1]);
+      for (var step = 0.5; step <= limit; step += 0.5) {
+        var current = coverage(point[0] + nx * step, point[1] + ny * step);
+        if (current < 0.5) return step - 0.5 + 0.5 * (previous - 0.5) / (previous - current);
+        previous = current;
+      }
+      return 0;
+    }
+    var stride = Math.max(1, Math.ceil(n / 160));
+    for (var i = 0; i < n; i += stride) {
+      var p = points[i];
+      var radius = distances[Math.round(p[1]) * w + Math.round(p[0])];
+      var reach = Math.max(1, Math.min(9, Math.round(radius * 0.9), Math.floor((n - 1) / 2)));
+      if (!closed && (i < reach || i >= n - reach)) continue;
+      var a = points[(i - reach + n) % n], b = points[(i + reach) % n];
+      var first = vSub(p, a), second = vSub(b, p);
+      var lengths = vLen(first) * vLen(second);
+      if (!lengths || vDot(first, second) / lengths < 0.72 || coverage(p[0], p[1]) < 0.5) continue;
+      var tangent = vNorm(vSub(b, a)), limit = Math.max(4, radius * 3 + 2);
+      var left = edge(p, -tangent[1], tangent[0], limit);
+      var right = edge(p, tangent[1], -tangent[0], limit);
+      if (left && right) samples.push({ index: i, width: left + right });
+    }
+    return samples;
+  }
+
+  // SVG and Illustrator both support a weight per live path. A sustained
+  // change can be represented by adjacent paths with their own weights.
+  function measuredSegments(points, samples, closed, fallback) {
+    var width = samples.length ? medianWidth(samples) : fallback;
+    if (!closed && points.length < width * 0.85) width = Math.min(width, fallback);
+    if (closed || samples.length < 12) return [{ points: points, width: width }];
+
+    var minLength = Math.max(8, width * 2);
+    var best = null;
+    for (var i = 5; i <= samples.length - 5; i++) {
+      var split = samples[i].index;
+      if (split < minLength || points.length - split < minLength) continue;
+      var left = medianWidth(samples.slice(0, i));
+      var right = medianWidth(samples.slice(i));
+      var difference = Math.abs(left - right);
+      if (difference < Math.max(1, Math.min(left, right) * 0.24)) continue;
+      var error = 0, splitError = 0;
+      for (var j = 0; j < samples.length; j++) {
+        var value = samples[j].width;
+        error += Math.abs(value - width);
+        splitError += Math.abs(value - (j < i ? left : right));
+      }
+      var gain = error - splitError;
+      if (gain > error * 0.54 && (!best || gain > best.gain)) {
+        best = { index: split, left: left, right: right, gain: gain };
+      }
+    }
+    if (!best) return [{ points: points, width: width }];
+    return [
+      { points: points.slice(0, best.index + 1), width: best.left },
+      { points: points.slice(best.index), width: best.right }
+    ];
+  }
+
   function pruneSpurs(skel, w, h, maxSpurLen) {
     var dirs = [[0,-1],[1,0],[0,1],[-1,0],[1,-1],[1,1],[-1,1],[-1,-1]];
     function nbs(idx) {
@@ -409,7 +488,7 @@
     }
     var rw = maxX - minX, rh = maxY - minY;
     if (rw < 5 || rh < 5) return null;
-    var tol = Math.max(1.8, Math.min(rw, rh) * 0.11);
+    var tol = Math.max(1.5, Math.min(rw, rh) * 0.05);
     for (i = 0; i < pts.length; i++) {
       var x = pts[i][0], y = pts[i][1];
       var dEdge = Math.min(Math.abs(x - minX), Math.abs(x - maxX), Math.abs(y - minY), Math.abs(y - maxY));
@@ -586,15 +665,14 @@
     }
     if (allCubics.length === 0) return null;
 
-    // Snap straight H/V line cubics (within ±4.5 deg)
-    var maxSlope = Math.tan(4.5 * Math.PI / 180);
+    // Correct subpixel raster jitter without straightening deliberate angles.
     for (var m = 0; m < allCubics.length; m++) {
       if (allCubics[m][4]) { // marked as straight
         var pA = allCubics[m][0], pB = allCubics[m][3];
         var dx = Math.abs(pB[0] - pA[0]), dy = Math.abs(pB[1] - pA[1]);
         if (Math.hypot(dx, dy) >= 6) {
-          if (dy / Math.max(dx, 0.001) < maxSlope) { var ay = (pA[1] + pB[1]) / 2; pA[1] = ay; pB[1] = ay; }
-          else if (dx / Math.max(dy, 0.001) < maxSlope) { var ax = (pA[0] + pB[0]) / 2; pA[0] = ax; pB[0] = ax; }
+          if (dy <= 0.5) { var ay = (pA[1] + pB[1]) / 2; pA[1] = ay; pB[1] = ay; }
+          else if (dx <= 0.5) { var ax = (pA[0] + pB[0]) / 2; pA[0] = ax; pB[0] = ax; }
         }
       }
     }
@@ -634,12 +712,25 @@
     });
 
     var parent = items.map(function (_, idx) { return idx; });
-    function find(x) { return parent[x] === x ? x : (parent[x] = find(parent[x])); }
+    function find(x) {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    }
     function union(a, b) { var ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }
     function boxesNear(a, b, g) { return !(a[2] + g < b[0] || b[2] + g < a[0] || a[3] + g < b[1] || b[3] + g < a[1]); }
 
-    for (var i = 0; i < items.length; i++) {
-      for (var j = i + 1; j < items.length; j++) { if (boxesNear(items[i].box, items[j].box, gap)) union(i, j); }
+    var byLeft = items.map(function (_, index) { return index; });
+    byLeft.sort(function (a, b) { return items[a].box[0] - items[b].box[0]; });
+    for (var i = 0; i < byLeft.length; i++) {
+      var leftIndex = byLeft[i], leftBox = items[leftIndex].box;
+      for (var j = i + 1; j < byLeft.length; j++) {
+        var rightIndex = byLeft[j], rightBox = items[rightIndex].box;
+        if (rightBox[0] > leftBox[2] + gap) break;
+        if (boxesNear(leftBox, rightBox, gap)) union(leftIndex, rightIndex);
+      }
     }
 
     var groupMap = {};
@@ -752,17 +843,31 @@
       var pl = rawPolylines[i];
       var smoothPts = refineSubpixelCenter(pl.points, pl.closed, distField, w, h);
 
-      // 1. Exact Circle Fit
-      var circleFit = tryFitPerfectCircle(smoothPts, pl.closed);
-      if (circleFit) { bezierPaths.push(circleFit); continue; }
-
-      // 2. Exact Rectangle Fit
-      var rectFit = tryFitRectangle(smoothPts, pl.closed);
-      if (rectFit) { bezierPaths.push(rectFit); continue; }
-
-      // 3. Schneider Least-Squares Cubic Bezier Fit
-      var bp = fitSchneiderPath(smoothPts, pl.closed, maxErr);
-      if (bp) bezierPaths.push(bp);
+      var samples = options.strokeWidth > 0 ? [] : measureWidths(smoothPts, pl.closed, bin, distField, w, h);
+      var fallback = options.strokeWidth || autoStroke;
+      if (!samples.length && !options.strokeWidth) {
+        var localWidth = medianWidth(pl.points.map(function (point) {
+          var pixel = Math.round(point[1]) * w + Math.round(point[0]);
+          var radius = distField[pixel];
+          var levelNeighbor = distField[pixel - 1] === radius && distField[pixel + 1] < radius ||
+            distField[pixel + 1] === radius && distField[pixel - 1] < radius ||
+            distField[pixel - w] === radius && distField[pixel + w] < radius ||
+            distField[pixel + w] === radius && distField[pixel - w] < radius;
+          return { width: Math.max(1, radius * 2 - (levelNeighbor ? 0 : 1)) };
+        }));
+        // A very short piece near a junction samples the bulge where paths meet.
+        fallback = !pl.closed && pl.points.length < localWidth ? Math.min(localWidth, autoStroke) : localWidth;
+      }
+      var segments = measuredSegments(smoothPts, samples, pl.closed, fallback);
+      segments.forEach(function (segment) {
+        var pts = segment.points;
+        var bp = tryFitPerfectCircle(pts, pl.closed) || tryFitRectangle(pts, pl.closed) ||
+          fitSchneiderPath(pts, pl.closed, maxErr);
+        if (bp) {
+          bp.strokeWidth = Math.max(0.1, Math.round(segment.width * 100) / 100);
+          bezierPaths.push(bp);
+        }
+      });
     }
 
     for (var di = 0; di < solidDots.length; di++) bezierPaths.push(solidDots[di]);
@@ -778,10 +883,18 @@
     var automaticGap = Math.max(14, autoStroke * 1.6);
     var icons = clusterIcons(bezierPaths, options.mergeGap > 0 ? options.mergeGap : automaticGap);
     var strokeWidth = (options.strokeWidth && options.strokeWidth > 0) ? options.strokeWidth : autoStroke;
+    var strokeScale = options.strokeScale > 0 ? options.strokeScale : 1;
+    var minimum = Infinity, maximum = 0;
+    bezierPaths.forEach(function (path) {
+      path.strokeWidth = Math.max(0.1, Math.round(path.strokeWidth * strokeScale * 100) / 100);
+      minimum = Math.min(minimum, path.strokeWidth);
+      maximum = Math.max(maximum, path.strokeWidth);
+    });
 
     return {
       width: imgData.width, height: imgData.height,
-      strokeWidth: strokeWidth, autoStrokeWidth: autoStroke,
+      strokeWidth: Math.round(strokeWidth * strokeScale * 100) / 100, autoStrokeWidth: autoStroke,
+      minStrokeWidth: minimum === Infinity ? 0 : minimum, maxStrokeWidth: maximum,
       strokeColor: options.strokeColor || "#000000",
       iconCount: icons.length, pathCount: bezierPaths.length,
       icons: icons
