@@ -1,6 +1,6 @@
 {
   "baseUrl": "https://design360n-updates.design360n.workers.dev/workstation/",
-  "downloadUrl": "https://design360n-updates.design360n.workers.dev/Design360n_Workstation_v17.7.47_Installer.zip",
+  "downloadUrl": "https://design360n-updates.design360n.workers.dev/Design360n_Workstation_v17.7.48_Installer.zip",
   "files": [
     ".debug",
     "client/index.html",
@@ -27,7 +27,7 @@
     "client/js/bijoy.js",
     "client/js/muse-bijoy.js"
   ],
-  "notes": "v17.7.47: Stroke Converter upgrade — icon search fix, cleaner centerline trace, editable stroke place fix, QR long-text error fix.",
-  "version": "17.7.47",
+  "notes": "v17.7.48: Auto-update fix — Cloudflare update server, stronger update check with retry, Stroke Converter upgrade, QR long-text fix.",
+  "version": "17.7.48",
   "releaseDate": "2026-12-15"
 }
