@@ -131,9 +131,8 @@
       }
     }
     if (!spec) {
-      // Truncate safely to Version 10 max (213 bytes)
-      raw = raw.slice(0, 213);
-      spec = VER_SPECS[VER_SPECS.length - 1];
+      var capacity = VER_SPECS[VER_SPECS.length - 1][1] - 3;
+      throw new Error("QR text is too long. Use up to " + capacity + " UTF-8 bytes.");
     }
 
     var verNum = spec[0], totalDataBytes = spec[1], ecPerBlock = spec[2], alignCoords = spec[4];

@@ -37,8 +37,9 @@
     }
   } catch (e) {}
 
-  function cepHttpRequest(urlStr, opts) {
+  function cepHttpRequest(urlStr, opts, redirects) {
     opts = opts || {};
+    redirects = redirects || 0;
     if (nodeHTTPS && nodeURL) {
       return new Promise(function (resolve, reject) {
         try {
@@ -52,18 +53,24 @@
           };
           var req = nodeHTTPS.request(reqOpts, function (res) {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-              cepHttpRequest(res.headers.location, opts).then(resolve, reject);
+              res.resume();
+              var next = nodeURL.resolve(urlStr, res.headers.location);
+              if (redirects >= 3 || nodeURL.parse(next).protocol !== "https:") {
+                reject(new Error("Unexpected redirect"));
+                return;
+              }
+              cepHttpRequest(next, opts, redirects + 1).then(resolve, reject);
               return;
             }
             var chunks = [];
             res.on("data", function (d) { chunks.push(d); });
             res.on("end", function () {
-              var body = Buffer.concat(chunks).toString("utf8");
+              var body = _reqNet("buffer").Buffer.concat(chunks).toString("utf8");
               resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: body });
             });
           });
           req.on("error", function (err) { reject(err); });
-          req.setTimeout(30000, function () { req.abort(); reject(new Error("Request timed out")); });
+          req.setTimeout(opts.timeout || 30000, function () { req.abort(); reject(new Error("Request timed out")); });
           if (opts.body) req.write(opts.body);
           req.end();
         } catch (err) { reject(err); }
@@ -85,10 +92,11 @@
       return true;
     }
     if (window.cep && window.cep.fs && window.cep.fs.writeFile) {
-      window.cep.fs.writeFile(filePath, content, window.cep.encoding.UTF8);
+      var written = window.cep.fs.writeFile(filePath, content, window.cep.encoding.UTF8);
+      if (!written || written.err !== 0) throw new Error("Could not save " + filePath);
       return true;
     }
-    return false;
+    throw new Error("File writing requires Illustrator CEP.");
   }
 
   function getTempPath(filename) {
@@ -109,9 +117,12 @@
     var out = [];
     for (var i = 0; i < names.length; i++) {
       var fn = names[i];
-      if (/\.(png|jpe?g|webp|bmp)$/i.test(fn) && !/_stroke\./i.test(fn)) {
-        out.push(joinPath(folderPath, fn));
+      if (!/\.(png|jpe?g|webp|bmp)$/i.test(fn) || /_stroke\.|^_dm_trace_/i.test(fn)) continue;
+      var path = joinPath(folderPath, fn);
+      if (nodeFS) {
+        try { if (!nodeFS.statSync(path).isFile()) continue; } catch (err) { continue; }
       }
+      out.push(path);
     }
     return out;
   }
@@ -124,6 +135,9 @@
   var lastImageAbsPath = "";
   var lastImageDataURL = "";
   var lastGeneratedSVG = "";
+  var lastIconSVG = null;
+  var previewRevision = 0;
+  var searchRevision = 0;
   var isRunning = false;
 
   var els = {
@@ -175,7 +189,7 @@
 
   function getOptions() {
     return {
-      engine: els.engine ? els.engine.value : "gemini_pentool",
+      engine: els.engine ? els.engine.value : "vec_to_stroke",
       threshold: parseInt(els.threshold.value, 10) || 165,
       smoothness: parseFloat(els.smooth.value) || 1.5,
       strokeWidth: parseFloat(els.weight.value) || 0,
@@ -215,56 +229,118 @@
   // ==========================================================================
   // 1. 1-CLICK PEN-TOOL STROKE ICON FINDER (100% FREE ICONIFY API)
   // ==========================================================================
+  var iconHosts = ["https://api.iconify.design", "https://api.simplesvg.com", "https://api.unisvg.com"];
+
+  function iconRequest(path, index) {
+    index = index || 0;
+    var timeout;
+    var wait = new Promise(function (_, reject) {
+      timeout = setTimeout(function () { reject(new Error("Iconify request timed out")); }, 5000);
+    });
+    return Promise.race([cepHttpRequest(iconHosts[index] + path, { timeout: 5000 }), wait]).then(function (r) {
+      clearTimeout(timeout);
+      if (!r.ok) throw new Error("Iconify HTTP " + r.status);
+      return r.text;
+    }).catch(function (err) {
+      clearTimeout(timeout);
+      if (index + 1 < iconHosts.length) return iconRequest(path, index + 1);
+      throw err;
+    });
+  }
+
+  function showSVG(svg) {
+    var img = document.createElement("img");
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    img.alt = "Vector preview";
+    img.style.cssText = "max-width:100%;max-height:100%;object-fit:contain;";
+    els.previewBox.textContent = "";
+    els.previewBox.appendChild(img);
+  }
+
+  function normalizeLineIcon(text, opts) {
+    var svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+    var box = (svg.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    if (svg.localName !== "svg" || box.length !== 4 || !box.every(isFinite) || box[2] <= 0 || box[3] <= 0) {
+      throw new Error("Invalid Iconify SVG.");
+    }
+    var scale = 120 / Math.max(box[2], box[3]);
+    var width = box[2] * scale, height = box[3] * scale;
+    var weight = opts.strokeWidth > 0 ? opts.strokeWidth : 2;
+    var pathCount = 0;
+    function clean(node, inheritedStroke) {
+      var stroke = node.getAttribute("stroke") || inheritedStroke;
+      var shape = /^(path|circle|ellipse|line|polyline|polygon|rect)$/.test(node.localName);
+      if (node !== svg && ((!shape && node.localName !== "g") || (shape && stroke === "none"))) {
+        node.parentNode.removeChild(node);
+        return;
+      }
+      Array.prototype.slice.call(node.attributes).forEach(function (attr) {
+        if (!/^(xmlns|viewBox|transform|d|points|x|y|cx|cy|x1|x2|y1|y2|rx|ry|r|width|height)$/.test(attr.name)) {
+          node.removeAttributeNode(attr);
+        }
+      });
+      if (shape) pathCount++;
+      Array.prototype.slice.call(node.children).forEach(function (child) { clean(child, stroke); });
+    }
+    clean(svg, "none");
+    if (!pathCount) throw new Error("This result has no editable line strokes. Try another icon.");
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", opts.strokeColor);
+    svg.setAttribute("stroke-width", weight / scale);
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    return { svgContent: new XMLSerializer().serializeToString(svg), width: width, height: height, strokeWidth: weight };
+  }
+
+  function openLineIcon(icon, name, callback) {
+    var payload = {
+      svgContent: icon.svgContent, name: "PenTool_" + name,
+      width: icon.width, height: icon.height, strokeWidth: icon.strokeWidth,
+      preserveAppearance: true
+    };
+    csInterface.evalScript("dmInsertStrokeSVGToActiveDoc('" + escJSX(payload) + "')", callback);
+  }
+
   function insertIconifySVG(iconFullName) {
+    if (isRunning) return;
     var parts = iconFullName.split(":");
     if (parts.length !== 2) return;
     var prefix = parts[0], name = parts[1];
-    var opts = getOptions();
-    var sw = opts.strokeWidth > 0 ? opts.strokeWidth : 2;
+    var revision = ++previewRevision;
     if (els.penIconStatus) els.penIconStatus.textContent = "Fetching pure Pen-Tool stroke SVG: " + iconFullName + "...";
 
-    cepHttpRequest("https://api.iconify.design/" + encodeURIComponent(prefix) + "/" + encodeURIComponent(name) + ".svg?width=120&height=120")
-      .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.text;
-      })
+    iconRequest("/" + encodeURIComponent(prefix) + "/" + encodeURIComponent(name) + ".svg")
       .then(function (svgText) {
-        var cleanSvg = svgText
-          .replace(/currentColor/g, opts.strokeColor || "#000000")
-          .replace(/stroke-width="[^"]*"/g, 'stroke-width="' + sw + '"');
-
-        lastGeneratedSVG = cleanSvg;
+        if (revision !== previewRevision) return;
+        var icon = normalizeLineIcon(svgText, getOptions());
+        lastPrepared = null;
+        lastImageAbsPath = "";
+        lastImageDataURL = "";
+        lastTracedResult = null;
+        lastIconSVG = icon;
+        lastGeneratedSVG = icon.svgContent;
         lastTracedName = name;
-        els.previewBox.innerHTML = cleanSvg;
-        els.previewStats.textContent = "Pen-Tool Icon: " + iconFullName + " • " + sw + "pt";
+        showSVG(icon.svgContent);
+        els.previewStats.textContent = iconFullName + " • " + icon.strokeWidth + "pt";
 
         if (csInterface.isInCEP()) {
-          csInterface.evalScript("dmInsertStrokeSVGToActiveDoc('" + escJSX({
-            svgContent: cleanSvg,
-            name: "PenTool_" + name,
-            targetSize: 120,
-            strokeColor: opts.strokeColor || "#000000",
-            strokeWidth: sw,
-            newDoc: false
-          }) + "')", function (res) {
-            if (els.penIconStatus) els.penIconStatus.textContent = res;
+          openLineIcon(icon, name, function (res) {
+            if (revision === previewRevision) els.penIconStatus.textContent = res;
             log("Pen-Tool Icon (" + iconFullName + "): " + res);
           });
         } else {
-          var blob = new Blob([cleanSvg], { type: "image/svg+xml" });
-          var a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = name + "_pentool_stroke.svg";
-          a.click();
-          if (els.penIconStatus) els.penIconStatus.textContent = "Downloaded pure Pen-Tool SVG: " + name + "_pentool_stroke.svg";
+          els.penIconStatus.textContent = "Icon ready. Click Save Preview SVG to download.";
         }
       })
       .catch(function (err) {
-        if (els.penIconStatus) els.penIconStatus.textContent = "Error fetching icon: " + err.message;
+        if (revision === previewRevision) els.penIconStatus.textContent = err.message;
       });
   }
 
   function searchPenToolIcons() {
+    var revision = ++searchRevision;
     var q = els.penIconQuery ? els.penIconQuery.value.trim() : "";
     if (!q) {
       if (els.penIconStatus) els.penIconStatus.textContent = "Type an icon keyword (e.g. globe, mail, home, lock, cart, user).";
@@ -274,14 +350,15 @@
     if (els.penIconStatus) els.penIconStatus.textContent = "Searching pure Pen-Tool stroke icons for \"" + q + "\"...";
     if (els.penIconResults) els.penIconResults.innerHTML = "";
 
-    var url = "https://api.iconify.design/search?query=" + encodeURIComponent(q) + "&limit=24&prefixes=" + encodeURIComponent(prefixes);
-    cepHttpRequest(url)
-      .then(function (r) {
-        if (!r.ok) throw new Error("Iconify HTTP " + r.status);
-        return JSON.parse(r.text);
-      })
+    var path = "/search?query=" + encodeURIComponent(q) + "&limit=40&prefixes=" + encodeURIComponent(prefixes);
+    iconRequest(path)
+      .then(JSON.parse)
       .then(function (data) {
-        var icons = (data && data.icons) ? data.icons : [];
+        if (revision !== searchRevision) return;
+        var icons = (data && Array.isArray(data.icons) ? data.icons : []).filter(function (id) {
+          return typeof id === "string" && /^[a-z0-9-]+:[a-z0-9-]+$/.test(id) &&
+            !/(^|[-:])(filled|solid|duotone)(-|$)/.test(id);
+        }).slice(0, 24);
         if (!icons.length) {
           if (els.penIconStatus) els.penIconStatus.textContent = "No pure-stroke icons found for \"" + q + "\". Try a simpler English word.";
           return;
@@ -296,6 +373,12 @@
           var img = document.createElement("img");
           img.src = "https://api.iconify.design/" + encodeURIComponent(parts[0]) + "/" + encodeURIComponent(parts[1]) + ".svg?color=%230f172a";
           img.alt = ic;
+          img.onerror = function () {
+            var index = Number(img.getAttribute("data-backup") || 0) + 1;
+            if (index >= iconHosts.length) return;
+            img.setAttribute("data-backup", index);
+            img.src = iconHosts[index] + "/" + parts[0] + "/" + parts[1] + ".svg?color=%230f172a";
+          };
           img.style.cssText = "width:24px;height:24px;pointer-events:none;";
           btn.appendChild(img);
           btn.addEventListener("click", function () { insertIconifySVG(ic); });
@@ -303,7 +386,7 @@
         });
       })
       .catch(function (err) {
-        if (els.penIconStatus) els.penIconStatus.textContent = "Search failed (check internet): " + err.message;
+        if (revision === searchRevision) els.penIconStatus.textContent = "Search failed (check internet): " + err.message;
       });
   }
 
@@ -322,16 +405,14 @@
       var img = new Image();
       img.onload = function () {
         var maxDim = Math.max(img.width, img.height);
-        var scale = maxDim < 900 ? 2 : Math.min(1, 1600 / maxDim);
-        var w = Math.max(16, Math.round(img.width * scale));
-        var h = Math.max(16, Math.round(img.height * scale));
+        var scale = maxDim < 96 ? 2 : Math.min(1, 1600 / maxDim);
+        var w = Math.max(1, Math.round(img.width * scale));
+        var h = Math.max(1, Math.round(img.height * scale));
         var cv = document.createElement("canvas");
         cv.width = w; cv.height = h;
         var ctx = cv.getContext("2d");
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         resolve({
           imgData: ctx.getImageData(0, 0, w, h),
@@ -339,7 +420,8 @@
           canvas: cv,
           width: w,
           height: h,
-          upscaled: scale > 1
+          sourceWidth: img.width,
+          sourceHeight: img.height
         });
       };
       img.onerror = function () { reject(new Error("Could not decode image.")); };
@@ -358,7 +440,7 @@
 
   function cepFileToDataURL(absPath) {
     var ext = absPath.split(".").pop().toLowerCase();
-    var mime = ext === "png" ? "image/png" : (ext === "webp" ? "image/webp" : "image/jpeg");
+    var mime = ext === "png" || ext === "webp" || ext === "bmp" ? "image/" + ext : "image/jpeg";
     if (nodeFS) {
       try {
         var buf = nodeFS.readFileSync(absPath);
@@ -374,16 +456,16 @@
 
   function writeTempPNGForIllustrator(dataUrl, baseName) {
     var b64 = dataUrl.split(",")[1];
-    var fname = "dm_trace_" + baseName.replace(/[^A-Za-z0-9_]/g, "_") + ".png";
+    var fname = "dm_trace_" + baseName.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64) + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + ".png";
     if (nodeFS && nodeOS && nodePath) {
       var tmpPath = nodePath.join(nodeOS.tmpdir(), fname);
-      nodeFS.writeFileSync(tmpPath, Buffer.from(b64, "base64"));
+      nodeFS.writeFileSync(tmpPath, _req("buffer").Buffer.from(b64, "base64"));
       return tmpPath;
     }
     if (window.cep && window.cep.fs && sourceFolderPath) {
       var fallbackPath = joinPath(sourceFolderPath, "_" + fname);
-      window.cep.fs.writeFile(fallbackPath, b64, window.cep.encoding.Base64);
-      return fallbackPath;
+      var result = window.cep.fs.writeFile(fallbackPath, b64, window.cep.encoding.Base64);
+      if (result && result.err === 0) return fallbackPath;
     }
     return "";
   }
@@ -505,55 +587,39 @@
   // 4. NATIVE ILLUSTRATOR, VTRACER & CLOUD AI BRIDGES
   // ==========================================================================
   function sendSchneiderToAI(result, title, savePath, keepOpen) {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       var payload = {
         title: title, width: result.width, height: result.height,
         strokeWidth: result.strokeWidth, strokeColor: result.strokeColor,
         icons: result.icons, savePath: savePath || "", keepOpen: !!keepOpen
       };
       csInterface.evalScript("dmCreateStrokeVectorAI('" + escJSX(payload) + "')", function (res) {
-        resolve(res || "ERROR:No response");
+        if (res && res.indexOf("OK:") === 0) resolve(res);
+        else reject(new Error(res || "Illustrator did not respond."));
       });
     });
   }
 
-  function extractDotsFromResult(traced) {
-    var dots = [];
-    if (!traced || !traced.icons) return dots;
-    traced.icons.forEach(function (ic) {
-      ic.paths.forEach(function (p) {
-        if (p.primitive === "dot" && p.anchors && p.anchors.length) {
-          dots.push([p.anchors[0].p[0], p.anchors[0].p[1]]);
-        }
-      });
-    });
-    return dots;
-  }
-
-  function sendNativeLineArtToAI(imgPath, title, opts, traced, saveAiPath, saveSvgPath, keepOpen) {
-    return new Promise(function (resolve) {
-      var estStroke = (traced && traced.autoStrokeWidth) ? traced.autoStrokeWidth : 6;
-      var dynMaxStroke = Math.max(12, Math.min(48, Math.round(estStroke * 2.6)));
-      var payload = {
-        imagePath: imgPath,
-        title: title,
-        threshold: opts.threshold,
-        smoothness: opts.smoothness,
-        mergeGap: opts.mergeGap,
-        strokeColor: opts.strokeColor,
-        strokeWidth: opts.strokeWidth,
-        autoStrokeWidth: estStroke,
-        srcWidth: (traced && traced.width) ? traced.width : 1000,
-        srcHeight: (traced && traced.height) ? traced.height : 1000,
-        dots: extractDotsFromResult(traced),
-        maxStroke: dynMaxStroke,
-        saveAiPath: saveAiPath || "",
-        saveSvgPath: saveSvgPath || "",
-        keepOpen: !!keepOpen
-      };
-      var jsxFn = (opts.engine === "exact_outline") ? "dmExactOutlineTraceAI" : "dmOneClickImageToVectorToStroke";
-      csInterface.evalScript(jsxFn + "('" + escJSX(payload) + "')", function (res) {
-        resolve(res || "ERROR:No response");
+  function openFilledOutline(prep, originalPath, title, opts, saveAiPath, saveSvgPath, keepOpen) {
+    return Promise.resolve().then(function () {
+      var tempPath = writeTempPNGForIllustrator(prep.dataUrl, title);
+      var imagePath = tempPath || originalPath;
+      if (!imagePath) throw new Error("Could not prepare image for Illustrator.");
+      return new Promise(function (resolve, reject) {
+        var payload = {
+          imagePath: imagePath, title: title, threshold: opts.threshold,
+          saveAiPath: saveAiPath, saveSvgPath: saveSvgPath, keepOpen: keepOpen
+        };
+        csInterface.evalScript("dmExactOutlineTraceAI('" + escJSX(payload) + "')", function (res) {
+          if (tempPath) {
+            try {
+              if (nodeFS) nodeFS.unlinkSync(tempPath);
+              else if (window.cep.fs.deleteFile) window.cep.fs.deleteFile(tempPath);
+            } catch (err) {}
+          }
+          if (res && res.indexOf("OK:") === 0) resolve(res);
+          else reject(new Error(res || "Illustrator did not respond."));
+        });
       });
     });
   }
@@ -627,18 +693,102 @@
   function renderPreview(result, name) {
     lastTracedResult = result;
     lastTracedName = name;
-    lastGeneratedSVG = StrokeTracer.toSVG(result);
-    els.previewBox.innerHTML = lastGeneratedSVG;
-    els.previewStats.textContent =
-      result.iconCount + " icon(s) • " + result.pathCount + " stroke paths • " + result.strokeWidth + "px";
+    lastIconSVG = null;
+    lastGeneratedSVG = result.pathCount ? StrokeTracer.toSVG(result) : "";
+    if (lastGeneratedSVG) showSVG(lastGeneratedSVG);
+    else els.previewBox.textContent = "No ink detected. Adjust Threshold or Invert Ink.";
+    els.previewStats.textContent = result.pathCount ?
+      result.iconCount + " icon(s) • " + result.pathCount + " paths • " + result.strokeWidth + "px" : "";
   }
 
   var lastPrepared = null;
+  var refreshTimer;
+
+  function tracePrepared(prep, opts) {
+    var scaleX = prep.sourceWidth / prep.width, scaleY = prep.sourceHeight / prep.height;
+    if (opts.engine !== "vec_to_stroke" || (scaleX === 1 && scaleY === 1)) {
+      return StrokeTracer.traceImageData(prep.imgData, opts);
+    }
+    var scale = Math.max(prep.sourceWidth, prep.sourceHeight) / Math.max(prep.width, prep.height);
+    var traceOpts = Object.assign({}, opts, {
+      mergeGap: opts.mergeGap / scale,
+      smoothness: opts.smoothness / scale,
+      strokeWidth: 0
+    });
+    var result = StrokeTracer.traceImageData(prep.imgData, traceOpts);
+    result.width = prep.sourceWidth;
+    result.height = prep.sourceHeight;
+    result.autoStrokeWidth = Math.round(result.autoStrokeWidth * scale * 100) / 100;
+    result.strokeWidth = opts.strokeWidth > 0 ? opts.strokeWidth : result.autoStrokeWidth;
+    result.icons.forEach(function (icon) {
+      icon.paths.forEach(function (path) {
+        if (path.strokeWidth) path.strokeWidth = opts.strokeWidth || Math.round(path.strokeWidth * scale * 100) / 100;
+        path.anchors.forEach(function (anchor) {
+          [anchor.p, anchor.l, anchor.r].forEach(function (point) {
+            point[0] *= scaleX;
+            point[1] *= scaleY;
+          });
+        });
+      });
+    });
+    return result;
+  }
+
+  function setImagePreview(prep, name, path, opts) {
+    lastPrepared = prep;
+    lastImageAbsPath = path;
+    lastImageDataURL = prep.dataUrl;
+    var traced = tracePrepared(prep, opts);
+    renderPreview(traced, name);
+    return traced;
+  }
+
+  function loadPreview(source, name, path) {
+    var revision = ++previewRevision;
+    lastPrepared = lastTracedResult = lastIconSVG = null;
+    lastImageAbsPath = lastImageDataURL = lastGeneratedSVG = "";
+    els.previewStats.textContent = "";
+    els.previewBox.textContent = "Loading image…";
+    return Promise.resolve(source).then(loadImagePrepared).then(function (prep) {
+      if (revision !== previewRevision) return;
+      var traced = setImagePreview(prep, name, path, getOptions());
+      log("Loaded " + name + " (" + traced.pathCount + " stroke paths).");
+    }).catch(function (err) {
+      if (revision !== previewRevision) return;
+      els.previewBox.textContent = err.message;
+      log("Preview error: " + err.message);
+    });
+  }
+
+  function schedulePreviewRefresh() {
+    clearTimeout(refreshTimer);
+    if (!lastPrepared || isRunning) return;
+    refreshTimer = setTimeout(refreshRasterPreview, 150);
+    previewRevision++;
+  }
+
+  function refreshRasterPreview() {
+    if (!refreshTimer) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+    if (!lastPrepared || isRunning) return;
+    try {
+      renderPreview(tracePrepared(lastPrepared, getOptions()), lastTracedName);
+    } catch (err) {
+      log("Preview error: " + err.message);
+    }
+  }
+
+  [els.engine, els.threshold, els.smooth, els.weight, els.mergeGap, els.color, els.invert].forEach(function (control) {
+    control.addEventListener("input", schedulePreviewRefresh);
+    control.addEventListener("change", schedulePreviewRefresh);
+  });
 
   // ==========================================================================
   // 5. SOURCE FOLDER & SINGLE IMAGE LOADERS
   // ==========================================================================
   els.btnSelectFolder.addEventListener("click", function () {
+    if (isRunning) return;
     if (csInterface.isInCEP() && window.cep && window.cep.fs && typeof window.cep.fs.showOpenDialogEx === "function") {
       var res = window.cep.fs.showOpenDialogEx(false, true, "Select Source Folder with Raster Icons (PNG/JPG)", "", []);
       if (!res || res.err !== 0 || !res.data || !res.data.length) return;
@@ -652,14 +802,7 @@
       if (cepFileList.length > 0) {
         var first = cepFileList[0];
         var base = first.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-        lastImageAbsPath = first;
-        loadImagePrepared(cepFileToDataURL(first)).then(function (prep) {
-          lastPrepared = prep;
-          lastImageDataURL = prep.dataUrl;
-          var traced = StrokeTracer.traceImageData(prep.imgData, getOptions());
-          renderPreview(traced, base);
-          log("Preview ready: " + base + " (" + traced.iconCount + " icon(s) detected)");
-        }).catch(function (e) { log("Preview error: " + e.message); });
+        loadPreview(cepFileToDataURL(first), base, first);
       }
     } else {
       els.browserFolderInput.click();
@@ -667,6 +810,7 @@
   });
 
   els.browserFolderInput.addEventListener("change", function (e) {
+    if (isRunning) return;
     var files = Array.prototype.slice.call(e.target.files || []);
     browserFileList = files.filter(function (f) { return /\.(png|jpe?g|webp|bmp)$/i.test(f.name) && !/_stroke\./i.test(f.name); });
     browserFileList.sort(function (a, b) { return a.name.localeCompare(b.name); });
@@ -674,32 +818,20 @@
     clearLog();
     log("Loaded " + browserFileList.length + " image(s) in Browser Preview.");
     if (browserFileList.length > 0) {
-      fileToDataURL(browserFileList[0]).then(loadImagePrepared).then(function (prep) {
-        lastPrepared = prep;
-        lastImageDataURL = prep.dataUrl;
-        var base = browserFileList[0].name.replace(/\.[^.]+$/, "");
-        renderPreview(StrokeTracer.traceImageData(prep.imgData, getOptions()), base);
-      });
+      var first = browserFileList[0];
+      loadPreview(fileToDataURL(first), first.name.replace(/\.[^.]+$/, ""), "");
     }
   });
 
   var btnSingleTest = document.getElementById("btnStrokeSingleTest");
   if (btnSingleTest) {
     btnSingleTest.addEventListener("click", function () {
+      if (isRunning) return;
       if (csInterface.isInCEP() && window.cep && window.cep.fs && typeof window.cep.fs.showOpenDialogEx === "function") {
         var res = window.cep.fs.showOpenDialogEx(false, false, "Select Raster Icon Image (PNG/JPG)", sourceFolderPath || "", ["png", "jpg", "jpeg", "webp", "bmp"]);
         if (!res || res.err !== 0 || !res.data || !res.data.length) return;
         var absP = res.data[0];
-        lastImageAbsPath = absP;
-        var bName = absP.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-        log("Loading image: " + bName + "...");
-        loadImagePrepared(cepFileToDataURL(absP)).then(function (prep) {
-          lastPrepared = prep;
-          lastImageDataURL = prep.dataUrl;
-          var traced = StrokeTracer.traceImageData(prep.imgData, getOptions());
-          renderPreview(traced, bName);
-          log("Ready: " + bName + " (" + traced.iconCount + " icon(s) detected)");
-        }).catch(function (err) { log("ERROR: " + err.message); });
+        loadPreview(cepFileToDataURL(absP), base, absP);
       } else {
         els.singleImgInput.value = "";
         els.singleImgInput.click();
@@ -708,17 +840,11 @@
   }
 
   els.singleImgInput.addEventListener("change", function (e) {
+    if (isRunning) return;
     var f = e.target.files && e.target.files[0];
     if (!f) return;
-    lastImageAbsPath = f.path || "";
-    fileToDataURL(f).then(loadImagePrepared).then(function (prep) {
-      lastPrepared = prep;
-      lastImageDataURL = prep.dataUrl;
-      var base = f.name.replace(/\.[^.]+$/, "");
-      var traced = StrokeTracer.traceImageData(prep.imgData, getOptions());
-      renderPreview(traced, base);
-      log("Loaded: " + f.name + " (" + traced.iconCount + " icon(s) detected)");
-    });
+    e.target.value = "";
+    loadPreview(fileToDataURL(f), f.name.replace(/\.[^.]+$/, ""), f.path || "");
   });
 
   els.threshold.addEventListener("input", function () { els.threshVal.textContent = els.threshold.value; });
@@ -728,23 +854,39 @@
   // 6. OPEN SINGLE PREVIEW IN ILLUSTRATOR (ALL 6 ENGINES)
   // ==========================================================================
   els.btnOpenSingleAI.addEventListener("click", function () {
-    if (!lastTracedResult && !lastGeneratedSVG) { log("Load a folder or test image first."); return; }
+    if (isRunning) return;
+    if (!csInterface.isInCEP()) { log("Open this panel inside Illustrator to create an .AI document."); return; }
+    if (lastIconSVG) {
+      openLineIcon(lastIconSVG, lastTracedName, function (r) { log(r); });
+      return;
+    }
+    if (!lastPrepared) { log("Load a folder or test image first."); return; }
+    refreshRasterPreview();
     var opts = getOptions();
+    if (opts.engine === "vec_to_stroke") {
+      if (!lastTracedResult.pathCount) { log("No stroke paths to open. Check Threshold and Invert Ink."); return; }
+      sendSchneiderToAI(lastTracedResult, lastTracedName + "_stroke", "", true)
+        .then(function (res) { log(res); })
+        .catch(function (err) { log("Illustrator: " + err.message); });
+      return;
+    }
 
     if (opts.engine === "gemini_pentool") {
       if (!lastPrepared) { log("ERROR: Load a test image first."); return; }
+      var geminiRevision = previewRevision, geminiName = lastTracedName, geminiPrep = lastPrepared;
       log("Starting AI Pen-Tool Redraw (Gemini Free API) on " + lastTracedName + "...");
       callGeminiPenToolRedraw(lastPrepared, lastTracedResult, opts).then(function (svgText) {
+        if (geminiRevision !== previewRevision) return;
         lastGeneratedSVG = svgText;
-        els.previewBox.innerHTML = svgText;
+        showSVG(svgText);
         els.previewStats.textContent = "Gemini Pen-Tool SVG Ready!";
         if (csInterface.isInCEP()) {
           csInterface.evalScript("dmInsertStrokeSVGToActiveDoc('" + escJSX({
             svgContent: svgText,
-            title: lastTracedName + "_PenTool",
-            name: lastTracedName + "_PenTool",
-            width: lastPrepared.width,
-            height: lastPrepared.height,
+            title: geminiName + "_PenTool",
+            name: geminiName + "_PenTool",
+            width: geminiPrep.width,
+            height: geminiPrep.height,
             strokeColor: opts.strokeColor || "#000000",
             strokeWidth: opts.strokeWidth > 0 ? opts.strokeWidth : 2,
             newDoc: true
@@ -770,11 +912,13 @@
 
     if (opts.engine === "cloud_ai") {
       if (!lastImageDataURL) { log("ERROR: Load a test image first."); return; }
+      var cloudRevision = previewRevision, cloudName = lastTracedName;
       log("Sending image to Cloud AI Vectorizer API...");
       callCloudAIVectorize(lastImageDataURL).then(function (svgText) {
+        if (cloudRevision !== previewRevision) return;
         lastGeneratedSVG = svgText;
-        els.previewBox.innerHTML = svgText;
-        var tmpSvg = getTempPath("d360_cloud_" + lastTracedName + ".svg");
+        showSVG(svgText);
+        var tmpSvg = getTempPath("d360_cloud_" + cloudName + ".svg");
         writeTextFile(tmpSvg, svgText);
         if (csInterface.isInCEP()) {
           csInterface.evalScript("dmImportSVGAndSaveAI('" + escJSX({ svgPath: tmpSvg, saveAiPath: "", keepOpen: true }) + "')", function (r) { log("Cloud AI -> Illustrator: " + r); });
@@ -785,36 +929,34 @@
       return;
     }
 
-    if ((opts.engine === "vec_to_stroke" || opts.engine === "exact_outline") && csInterface.isInCEP()) {
-      var tmpPath = lastImageDataURL ? writeTempPNGForIllustrator(lastImageDataURL, lastTracedName) : lastImageAbsPath;
-      if (!tmpPath) { log("ERROR: Could not prepare image for Illustrator."); return; }
-      log("Running Adobe Illustrator Native C++ Trace on " + lastTracedName + "...");
-      sendNativeLineArtToAI(tmpPath, lastTracedName + "_stroke", opts, lastTracedResult, "", "", true)
-        .then(function (res) { log("Illustrator: " + res); });
-    } else if (lastTracedResult) {
-      sendSchneiderToAI(lastTracedResult, lastTracedName + "_stroke", "", true).then(function (res) {
-        if (res === "STANDALONE_PREVIEW") log("Preview Mode: Open inside Illustrator to create native .AI editable strokes.");
-        else log("Illustrator: " + res);
-      });
+    if (opts.engine === "exact_outline") {
+      openFilledOutline(lastPrepared, lastImageAbsPath, lastTracedName + "_outline", opts, "", "", true)
+        .then(function (res) { log("Illustrator: " + res); })
+        .catch(function (err) { log("Illustrator: " + err.message); });
     }
   });
 
   // Save Preview SVG with Native Save As dialog
   els.btnDownloadSingleSVG.addEventListener("click", function () {
-    var svg = lastGeneratedSVG || (lastTracedResult ? StrokeTracer.toSVG(lastTracedResult) : "");
+    refreshRasterPreview();
+    var svg = lastGeneratedSVG;
     if (!svg) { log("Load or generate an icon preview first."); return; }
     var fname = lastTracedName + "_pentool_stroke.svg";
     if (csInterface.isInCEP() && window.cep && window.cep.fs && window.cep.fs.showSaveDialogEx) {
       var res = window.cep.fs.showSaveDialogEx("Save Editable Stroke SVG", sourceFolderPath || "", ["svg"], fname, "SVG File (*.svg)");
       if (res && res.err === 0 && res.data) {
         var p = res.data.toLowerCase().endsWith(".svg") ? res.data : (res.data + ".svg");
-        writeTextFile(p, svg);
-        log("Saved Editable Stroke SVG: " + p);
+        try {
+          writeTextFile(p, svg);
+          log("Saved preview SVG: " + p);
+        } catch (err) { log("SVG save failed: " + err.message); }
       }
     } else {
       var blob = new Blob([svg], { type: "image/svg+xml" });
       var a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = fname; a.click();
+      var url = URL.createObjectURL(blob);
+      a.href = url; a.download = fname; a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
       log("Downloaded: " + fname);
     }
   });
@@ -831,6 +973,7 @@
       return;
     }
 
+    ++previewRevision;
     isRunning = true;
     els.btnStartBatch.disabled = true;
     els.progressBar.classList.add("show");
@@ -839,16 +982,34 @@
 
     var fmt = els.format.value;
     var opts = getOptions();
+    if (!inCEP && opts.engine !== "vec_to_stroke") {
+      isRunning = false;
+      els.btnStartBatch.disabled = false;
+      els.progressBar.classList.remove("show");
+      log("Browser batch supports the offline centerline SVG engine. Use Illustrator for other batch engines.");
+      return;
+    }
     var keepOpen = els.keepOpen.checked;
     log("Batch Started: " + total + " image(s) | Engine: " + opts.engine.toUpperCase() + " | Format: " + fmt.toUpperCase());
 
-    var idx = 0;
+    var idx = 0, failures = 0;
+    var inputs = (inCEP ? cepFileList : browserFileList).slice();
+    var folder = sourceFolderPath;
+    var usedNames = Object.create(null);
+    var outputNames = inputs.map(function (file) {
+      var name = inCEP ? file.split(/[\\/]/).pop() : file.name;
+      var base = name.replace(/\.[^.]+$/, "");
+      var candidate = base, suffix = 2;
+      while (usedNames[candidate.toLowerCase()]) candidate = base + "_" + suffix++;
+      usedNames[candidate.toLowerCase()] = true;
+      return candidate;
+    });
     function processNext() {
       if (idx >= total) {
         isRunning = false;
         els.btnStartBatch.disabled = false;
         els.progressFill.style.width = "100%";
-        log("ALL DONE! " + total + " file(s) converted & auto-saved in Source Folder.");
+        log("Batch finished. " + (total - failures) + " converted, " + failures + " failed." + (inCEP ? "" : " Browser output is SVG only."));
         return;
       }
 
@@ -856,17 +1017,16 @@
       els.progressFill.style.width = Math.round((idx / total) * 100) + "%";
 
       if (inCEP) {
-        var absPath = cepFileList[idx];
-        var baseName = absPath.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-        var outSvgPath = (fmt === "svg" || fmt === "both") ? joinPath(sourceFolderPath, baseName + "_stroke.svg") : "";
-        var outAiPath = (fmt === "ai" || fmt === "both") ? joinPath(sourceFolderPath, baseName + "_stroke.ai") : "";
+        var absPath = inputs[idx];
+        var baseName = outputNames[idx];
+        var outSvgPath = (fmt === "svg" || fmt === "both") ? joinPath(folder, baseName + "_stroke.svg") : "";
+        var outAiPath = (fmt === "ai" || fmt === "both") ? joinPath(folder, baseName + "_stroke.ai") : "";
 
         log("[" + currentNum + "/" + total + "] " + baseName + "...");
 
         loadImagePrepared(cepFileToDataURL(absPath))
           .then(function (prep) {
-            var traced = StrokeTracer.traceImageData(prep.imgData, opts);
-            renderPreview(traced, baseName);
+            var traced = setImagePreview(prep, baseName, absPath, opts);
 
             if (opts.engine === "gemini_pentool") {
               return callGeminiPenToolRedraw(prep, traced, opts).then(function (svgText) {
@@ -874,14 +1034,18 @@
                 writeTextFile(savedSvg, svgText);
                 if (outSvgPath) log("  -> Gemini Pen-Tool Saved SVG: " + baseName + "_stroke.svg");
                 if (outAiPath) {
-                  return new Promise(function (res2) {
+                  return new Promise(function (res2, reject) {
                     csInterface.evalScript("dmInsertStrokeSVGToActiveDoc('" + escJSX({
                       svgPath: savedSvg, title: baseName + "_PenTool", name: baseName + "_PenTool",
                       width: prep.width, height: prep.height,
                       strokeColor: opts.strokeColor || "#000000",
                       strokeWidth: opts.strokeWidth > 0 ? opts.strokeWidth : 2,
                       newDoc: true, saveAiPath: outAiPath, keepOpen: keepOpen
-                    }) + "')", function (r) { log("  -> " + r); res2(); });
+                    }) + "')", function (r) {
+                      if (!r || r.indexOf("OK:") !== 0) { reject(new Error(r || "Illustrator did not respond.")); return; }
+                      log("  -> " + r);
+                      res2();
+                    });
                   });
                 }
               });
@@ -891,8 +1055,12 @@
               return runLocalVTracer(absPath, vtSvg, vMode).then(function () {
                 if (outSvgPath) log("  -> VTracer Saved SVG: " + baseName + "_stroke.svg");
                 if (outAiPath) {
-                  return new Promise(function (res2) {
-                    csInterface.evalScript("dmImportSVGAndSaveAI('" + escJSX({ svgPath: vtSvg, saveAiPath: outAiPath, keepOpen: keepOpen }) + "')", function (r) { log("  -> " + r); res2(); });
+                  return new Promise(function (res2, reject) {
+                    csInterface.evalScript("dmImportSVGAndSaveAI('" + escJSX({ svgPath: vtSvg, saveAiPath: outAiPath, keepOpen: keepOpen }) + "')", function (r) {
+                      if (!r || r.indexOf("OK:") !== 0) { reject(new Error(r || "Illustrator did not respond.")); return; }
+                      log("  -> " + r);
+                      res2();
+                    });
                   });
                 }
               });
@@ -902,16 +1070,20 @@
                 writeTextFile(savedSvg, svgText);
                 if (outSvgPath) log("  -> Cloud AI Saved SVG: " + baseName + "_stroke.svg");
                 if (outAiPath) {
-                  return new Promise(function (res2) {
-                    csInterface.evalScript("dmImportSVGAndSaveAI('" + escJSX({ svgPath: savedSvg, saveAiPath: outAiPath, keepOpen: keepOpen }) + "')", function (r) { log("  -> " + r); res2(); });
+                  return new Promise(function (res2, reject) {
+                    csInterface.evalScript("dmImportSVGAndSaveAI('" + escJSX({ svgPath: savedSvg, saveAiPath: outAiPath, keepOpen: keepOpen }) + "')", function (r) {
+                      if (!r || r.indexOf("OK:") !== 0) { reject(new Error(r || "Illustrator did not respond.")); return; }
+                      log("  -> " + r);
+                      res2();
+                    });
                   });
                 }
               });
-            } else if (opts.engine === "vec_to_stroke" || opts.engine === "exact_outline") {
-              var traceImgPath = prep.upscaled ? (writeTempPNGForIllustrator(prep.dataUrl, baseName) || absPath) : absPath;
-              return sendNativeLineArtToAI(traceImgPath, baseName + "_stroke", opts, traced, outAiPath, outSvgPath, keepOpen)
+            } else if (opts.engine === "exact_outline") {
+              return openFilledOutline(prep, absPath, baseName + "_outline", opts, outAiPath, outSvgPath, keepOpen)
                 .then(function (res) { log("  -> " + res); });
             } else {
+              if (!traced.pathCount) throw new Error("No stroke paths detected. Check Threshold and Invert Ink.");
               if (outSvgPath) {
                 writeTextFile(outSvgPath, StrokeTracer.toSVG(traced));
                 log("  -> Saved SVG: " + baseName + "_stroke.svg");
@@ -922,23 +1094,23 @@
               }
             }
           })
-          .catch(function (err) { log("  -> ERROR on " + baseName + ": " + err.message); })
+          .catch(function (err) { failures++; log("  -> ERROR on " + baseName + ": " + err.message); })
           .then(function () {
             idx++;
             setTimeout(processNext, 70);
           });
       } else {
-        var fileObj = browserFileList[idx];
-        var bName = fileObj.name.replace(/\.[^.]+$/, "");
+        var fileObj = inputs[idx];
+        var bName = outputNames[idx];
         log("[" + currentNum + "/" + total + "] " + fileObj.name + "...");
         fileToDataURL(fileObj).then(loadImagePrepared).then(function (prep) {
-          var traced = StrokeTracer.traceImageData(prep.imgData, opts);
-          renderPreview(traced, bName);
+          var traced = setImagePreview(prep, bName, "", opts);
+          if (!traced.pathCount) throw new Error("No stroke paths detected.");
           var blob = new Blob([StrokeTracer.toSVG(traced)], { type: "image/svg+xml" });
           var a = document.createElement("a");
           a.href = URL.createObjectURL(blob); a.download = bName + "_stroke.svg"; a.click();
           log("  -> Exported SVG: " + bName + "_stroke.svg (" + traced.iconCount + " icons)");
-        }).catch(function (err) { log("  -> ERROR: " + err.message); })
+        }).catch(function (err) { failures++; log("  -> ERROR: " + err.message); })
           .then(function () { idx++; setTimeout(processNext, 220); });
       }
     }

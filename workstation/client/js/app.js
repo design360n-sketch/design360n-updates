@@ -711,7 +711,15 @@
     var currentQR = null;
     function refreshQR() {
       var txt = (qrVal.value || "https://design360n.com").trim();
-      currentQR = QREngine.encode(txt);
+      try {
+        currentQR = QREngine.encode(txt);
+      } catch (err) {
+        currentQR = null;
+        if (qrPrev) qrPrev.textContent = err.message;
+      }
+      if (btnInsQR) btnInsQR.disabled = !currentQR;
+      if (btnDlQR) btnDlQR.disabled = !currentQR;
+      if (!currentQR) return;
       var svg = QREngine.toSVG(currentQR, {
         color: qrCol ? qrCol.value : "#000000",
         rounded: qrStyle && qrStyle.value === "rounded"
@@ -733,7 +741,7 @@
 
     if (btnInsQR) {
       btnInsQR.addEventListener("click", function () {
-        if (!currentQR) refreshQR();
+        if (!currentQR) return;
         var col = qrCol ? qrCol.value : "#000000";
         var payload = {
           matrix: currentQR.matrix,
@@ -751,7 +759,7 @@
 
     if (btnDlQR) {
       btnDlQR.addEventListener("click", function () {
-        if (!currentQR) refreshQR();
+        if (!currentQR) return;
         var svg = QREngine.toSVG(currentQR, {
           color: qrCol ? qrCol.value : "#000000",
           rounded: qrStyle && qrStyle.value === "rounded"

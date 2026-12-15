@@ -21,17 +21,11 @@
     var bin = new Uint8Array(w * h);
     var thresh = threshold !== undefined ? threshold : 165;
 
-    var transparentCount = 0;
-    var step = Math.max(1, Math.floor((w * h) / 4000));
-    for (var s = 0; s < w * h; s += step) {
-      if (d[s * 4 + 3] < 40) transparentCount++;
-    }
-    var hasAlphaBg = transparentCount > 20;
-
     for (var i = 0; i < w * h; i++) {
       var r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], a = d[i * 4 + 3];
-      var fg = hasAlphaBg ? (a > (255 - thresh) ? 1 : 0) : ((0.299 * r + 0.587 * g + 0.114 * b) < thresh ? 1 : 0);
-      bin[i] = invert ? (1 - fg) : fg;
+      var luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+      var ink = (invert ? luminance : 255 - luminance) * a / 255;
+      bin[i] = 255 - ink < thresh ? 1 : 0;
     }
 
     var clean = new Uint8Array(bin);
@@ -42,8 +36,7 @@
         var sum = bin[idx - w - 1] + bin[idx - w] + bin[idx - w + 1] +
                   bin[idx - 1] + bin[idx + 1] +
                   bin[idx + w - 1] + bin[idx + w] + bin[idx + w + 1];
-        if (bin[idx] === 1 && sum <= 1) clean[idx] = 0;
-        else if (bin[idx] === 0 && sum >= 7) clean[idx] = 1;
+        if (bin[idx] === 0 && sum >= 7) clean[idx] = 1;
       }
     }
     return clean;
@@ -146,6 +139,7 @@
       for (var d = 0; d < 8; d++) {
         var nx = x + dirs[d][0], ny = y + dirs[d][1];
         if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+          if (nx !== x && ny !== y && (skel[y * w + nx] || skel[ny * w + x])) continue;
           var ni = ny * w + nx;
           if (skel[ni]) out.push(ni);
         }
@@ -186,7 +180,9 @@
       var n = [];
       for (var d = 0; d < 8; d++) {
         var nx = x + dirs[d][0], ny = y + dirs[d][1];
-        if (nx >= 0 && nx < w && ny >= 0 && ny < h && skel[ny * w + nx]) n.push([nx, ny]);
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h || !skel[ny * w + nx]) continue;
+        if (nx !== x && ny !== y && (skel[y * w + nx] || skel[ny * w + x])) continue;
+        n.push([nx, ny]);
       }
       return n;
     }
@@ -229,7 +225,7 @@
       }
       if (pts.length >= 2) {
         var first = pts[0], last = pts[pts.length - 1];
-        var isClosed = Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1.8 && pts.length >= 6;
+        var isClosed = first[0] === last[0] && first[1] === last[1];
         if (isClosed) pts.pop();
         polylines.push({ points: pts, closed: isClosed });
       }
@@ -239,7 +235,40 @@
     for (i = 0; i < endpoints.length; i++) { p = endpoints[i]; nbs = getNeighbors(p[0], p[1]); for (j = 0; j < nbs.length; j++) walkFrom(p[0], p[1], nbs[j][0], nbs[j][1]); }
     for (i = 0; i < junctions.length; i++) { p = junctions[i]; nbs = getNeighbors(p[0], p[1]); for (j = 0; j < nbs.length; j++) walkFrom(p[0], p[1], nbs[j][0], nbs[j][1]); }
     for (i = 0; i < allPixels.length; i++) { p = allPixels[i]; nbs = getNeighbors(p[0], p[1]); for (j = 0; j < nbs.length; j++) walkFrom(p[0], p[1], nbs[j][0], nbs[j][1]); }
-    return polylines;
+
+    // Thinning can leave a small block of adjacent junction pixels at a crossing.
+    // Give those branches one common endpoint so the center has no extra paths.
+    var centers = Object.create(null);
+    junctions.forEach(function (point) { centers[point[1] * w + point[0]] = null; });
+    junctions.forEach(function (point) {
+      var id = point[1] * w + point[0];
+      if (centers[id]) return;
+      var center = [0, 0], queue = [point];
+      centers[id] = center;
+      for (var index = 0; index < queue.length; index++) {
+        var current = queue[index];
+        center[0] += current[0];
+        center[1] += current[1];
+        getNeighbors(current[0], current[1]).forEach(function (neighbor) {
+          var next = neighbor[1] * w + neighbor[0];
+          if (centers[next] !== null) return;
+          centers[next] = center;
+          queue.push(neighbor);
+        });
+      }
+      center[0] /= queue.length;
+      center[1] /= queue.length;
+    });
+    return polylines.filter(function (line) {
+      if (line.closed) return true;
+      var points = line.points, end = points.length - 1;
+      var head = centers[points[0][1] * w + points[0][0]];
+      var tail = centers[points[end][1] * w + points[end][0]];
+      if (head && head === tail && end === 1) return false;
+      if (head) points[0] = head;
+      if (tail) points[end] = tail;
+      return true;
+    });
   }
 
   function mergeSmoothCollinear(polylines) {
@@ -260,9 +289,6 @@
       for (var i = 0; i < list.length; i++) {
         if (list[i].closed || list[i].points.length < 2) continue;
         var pi = list[i].points;
-        if (pi.length >= 10 && Math.hypot(pi[0][0] - pi[pi.length - 1][0], pi[0][1] - pi[pi.length - 1][1]) <= 3.5) {
-          list[i].closed = true; merged = true; break;
-        }
         for (var j = i + 1; j < list.length; j++) {
           if (list[j].closed || list[j].points.length < 2) continue;
           var pj = list[j].points;
@@ -274,7 +300,7 @@
           ];
           for (var c = 0; c < 4; c++) {
             var d = Math.hypot(combos[c][2][0] - combos[c][3][0], combos[c][2][1] - combos[c][3][1]);
-            if (d > 3.2) continue;
+            if (d !== 0) continue;
             var t1 = endTangent(pi, combos[c][0]), t2 = endTangent(pj, combos[c][1]);
             var align = -(t1[0] * t2[0] + t1[1] * t2[1]);
             if (align > bestScore) { bestScore = align; bestPair = { i: i, j: j, endI: combos[c][0], endJ: combos[c][1] }; }
@@ -287,7 +313,8 @@
         if (!bestPair.endI) A.reverse();
         if (bestPair.endJ) B.reverse();
         var joined = A.concat(B.slice(1));
-        var isClosed = joined.length >= 10 && Math.hypot(joined[0][0] - joined[joined.length - 1][0], joined[0][1] - joined[joined.length - 1][1]) <= 3.5;
+        var isClosed = joined.length >= 4 && joined[0][0] === joined[joined.length - 1][0] &&
+          joined[0][1] === joined[joined.length - 1][1];
         if (isClosed) joined.pop();
         list[bestPair.i] = { points: joined, closed: isClosed };
         list.splice(bestPair.j, 1);
@@ -298,7 +325,7 @@
     return list.filter(function (pl) {
       var len = 0;
       for (var k = 1; k < pl.points.length; k++) len += Math.hypot(pl.points[k][0] - pl.points[k - 1][0], pl.points[k][1] - pl.points[k - 1][1]);
-      return len >= 1.5;
+      return len > 0;
     });
   }
 
@@ -456,8 +483,7 @@
   function fitCubicRecursive(pts, tHat1, tHat2, maxError, outCubics, depth) {
     var n = pts.length;
     if (n === 2) {
-      var d = vLen(vSub(pts[1], pts[0])) / 3;
-      outCubics.push([pts[0], vAdd(pts[0], vScale(tHat1, d)), vAdd(pts[1], vScale(tHat2, d)), pts[1]]);
+      outCubics.push([pts[0], pts[0], pts[1], pts[1], true]);
       return;
     }
 
@@ -507,7 +533,7 @@
     var cornerIndices = [];
     var step = Math.min(4, Math.max(2, Math.floor(n / 8)));
     for (var i = 0; i < n; i++) {
-      if (!closed && (i === 0 || i === n - 1)) { cornerIndices.push(i); continue; }
+      if (!closed && (i < step || i >= n - step)) continue;
       var a = pts[(i - step + n) % n], b = pts[i], c = pts[(i + step) % n];
       var v1 = vSub(b, a), v2 = vSub(c, b);
       var l1 = vLen(v1), l2 = vLen(v2);
@@ -641,7 +667,7 @@
    * Detect small solid circular dots (e.g. Speech Bubble "...", Clock center pivot)
    * before skeletonization so thinning never erases them!
    */
-  function detectSolidDots(bin, w, h, estStroke) {
+  function detectSolidDots(bin, skel, w, h, estStroke, customStroke) {
     var visited = new Uint8Array(w * h);
     var dots = [];
     var maxDotSize = Math.max(12, Math.round(estStroke * 2.4));
@@ -655,10 +681,11 @@
         var q = [start];
         visited[start] = 1;
         var head = 0, minX = x, maxX = x, minY = y, maxY = y;
-        var tooBig = false;
+        var tooBig = false, skeletonPixels = 0;
 
         while (head < q.length) {
           var cur = q[head++];
+          skeletonPixels += skel[cur];
           var cx = cur % w, cy = (cur - cx) / w;
           if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
           if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
@@ -675,17 +702,19 @@
         }
 
         var bw = maxX - minX + 1, bh = maxY - minY + 1;
-        if (!tooBig && q.length >= minPixels) {
+        if (!tooBig && q.length >= minPixels && skeletonPixels <= 2) {
           var aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
           var fillRatio = q.length / (bw * bh);
           // Compact round dot (aspect <= 1.45, solid fill >= 0.58)
           if (aspect <= 1.22 && fillRatio >= 0.68) {
+            for (var pi = 0; pi < q.length; pi++) skel[q[pi]] = 0;
             var dcx = Math.round(((minX + maxX) / 2) * 100) / 100;
             var dcy = Math.round(((minY + maxY) / 2) * 100) / 100;
             dots.push({
               type: "bezier",
               closed: false,
               primitive: "dot",
+              strokeWidth: customStroke || Math.round(Math.sqrt(bw * bh) * 100) / 100,
               anchors: [
                 { p: [dcx, dcy], l: [dcx, dcy], r: [dcx, dcy], corner: true },
                 { p: [dcx + 0.2, dcy], l: [dcx + 0.2, dcy], r: [dcx + 0.2, dcy], corner: true }
@@ -700,13 +729,19 @@
 
   function traceImageData(imgData, options) {
     options = options || {};
-    var w = imgData.width, h = imgData.height;
-    var bin = binarize(imgData, options.threshold !== undefined ? options.threshold : 165, !!options.invert);
+    var w = imgData.width + 2, h = imgData.height + 2;
+    var pixels = binarize(imgData, options.threshold !== undefined ? options.threshold : 165, !!options.invert);
+    // Give thinning a clear border, even when ink reaches the edge of the source.
+    var bin = new Uint8Array(w * h);
+    for (var row = 0; row < imgData.height; row++) {
+      bin.set(pixels.subarray(row * imgData.width, (row + 1) * imgData.width), (row + 1) * w + 1);
+    }
     var distField = computeDistanceField(bin, w, h);
     var skel = zhangSuenThin(bin, w, h);
     var autoStroke = estimateStrokeWidth(bin, skel, w, h);
+    var solidDots = detectSolidDots(bin, skel, w, h, autoStroke, options.strokeWidth);
 
-    var spurLimit = Math.max(2, Math.min(4, Math.round(autoStroke * 0.45)));
+    var spurLimit = Math.min(4, Math.floor(autoStroke * 0.45));
     skel = pruneSpurs(skel, w, h, spurLimit);
 
     var rawPolylines = mergeSmoothCollinear(traceSkeleton(skel, w, h));
@@ -730,13 +765,21 @@
       if (bp) bezierPaths.push(bp);
     }
 
-    var solidDots = detectSolidDots(bin, w, h, autoStroke);
     for (var di = 0; di < solidDots.length; di++) bezierPaths.push(solidDots[di]);
+    bezierPaths.forEach(function (path) {
+      path.anchors.forEach(function (anchor) {
+        [anchor.p, anchor.l, anchor.r].forEach(function (point) {
+          // Convert the padded pixel index to the center of the source pixel.
+          point[0] -= 0.5;
+          point[1] -= 0.5;
+        });
+      });
+    });
     var icons = clusterIcons(bezierPaths, options.mergeGap !== undefined ? options.mergeGap : 14);
     var strokeWidth = (options.strokeWidth && options.strokeWidth > 0) ? options.strokeWidth : autoStroke;
 
     return {
-      width: w, height: h,
+      width: imgData.width, height: imgData.height,
       strokeWidth: strokeWidth, autoStrokeWidth: autoStroke,
       strokeColor: options.strokeColor || "#000000",
       iconCount: icons.length, pathCount: bezierPaths.length,
@@ -757,7 +800,7 @@
           d += " C " + a.r[0] + " " + a.r[1] + ", " + b.l[0] + " " + b.l[1] + ", " + b.p[0] + " " + b.p[1];
         }
       }
-      if (bp.closed && an.length > 2) {
+      if (bp.closed && an.length > 1) {
         var last = an[an.length - 1], first = an[0];
         if (last.r[0] === last.p[0] && last.r[1] === last.p[1] && first.l[0] === first.p[0] && first.l[1] === first.p[1]) d += " Z";
         else d += " C " + last.r[0] + " " + last.r[1] + ", " + first.l[0] + " " + first.l[1] + ", " + first.p[0] + " " + first.p[1] + " Z";
@@ -772,7 +815,11 @@
     for (var i = 0; i < result.icons.length; i++) {
       var icon = result.icons[i];
       out.push('  <g id="Icon_' + (i + 1) + '" fill="none" stroke="' + result.strokeColor + '" stroke-width="' + result.strokeWidth + '" stroke-linecap="round" stroke-linejoin="round">');
-      for (var j = 0; j < icon.paths.length; j++) out.push('    <path d="' + bezierToD(icon.paths[j]) + '" />');
+      for (var j = 0; j < icon.paths.length; j++) {
+        var path = icon.paths[j];
+        var weight = path.strokeWidth ? ' stroke-width="' + path.strokeWidth + '"' : "";
+        out.push('    <path d="' + bezierToD(path) + '"' + weight + ' />');
+      }
       out.push("  </g>");
     }
     out.push("</svg>");

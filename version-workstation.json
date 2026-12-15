@@ -27,7 +27,7 @@
     "client/js/bijoy.js",
     "client/js/muse-bijoy.js"
   ],
-  "notes": "v17.7.46: Product/Text exact expand ferot (default ON toggle), generate/upscale place fix.",
-  "version": "17.7.46",
-  "releaseDate": "2026-12-10"
+  "notes": "v17.7.47: Stroke Converter upgrade — icon search fix, cleaner centerline trace, editable stroke place fix, QR long-text error fix.",
+  "version": "17.7.47",
+  "releaseDate": "2026-12-15"
 }

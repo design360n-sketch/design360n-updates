@@ -18,6 +18,16 @@ function dmParseJSON(str) {
     return eval("(" + str + ")");
 }
 
+function dmNewPresetDocument(preset, colorMode) {
+    var preferred = colorMode === DocumentColorSpace.CMYK ? "Print" : "Web";
+    var available = app.startupPresetsList;
+    var startup = available.length ? available[0] : preferred;
+    for (var i = 0; i < available.length; i++) {
+        if (available[i] === preferred) { startup = preferred; break; }
+    }
+    return app.documents.addDocument(startup, preset, false);
+}
+
 function dmGetOrCreateSpotColor(doc, name, c, m, y, k) {
     var spot;
     try {
@@ -170,7 +180,7 @@ function dmGenerateDieline(payloadJSON) {
             preset.units = RulerUnits.Millimeters;
             preset.colorMode = DocumentColorSpace.CMYK;
             preset.title = data.title || "Box_Dieline";
-            doc = app.documents.addDocument(DocumentColorSpace.CMYK, preset);
+            doc = dmNewPresetDocument(preset, DocumentColorSpace.CMYK);
         }
 
         var abRect = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
@@ -719,10 +729,11 @@ function dmHexToRGBColor(hex) {
  * grouped per detected icon, and auto-save .AI file directly into Source Folder!
  */
 function dmCreateStrokeVectorAI(payloadJSON) {
+    var doc = null, previousCoordinates = app.coordinateSystem;
     try {
         var data = dmParseJSON(payloadJSON);
-        var docW = Math.max(64, data.width || 512);
-        var docH = Math.max(64, data.height || 512);
+        var docW = Math.max(1, data.width || 512);
+        var docH = Math.max(1, data.height || 512);
 
         var preset = new DocumentPreset();
         preset.width = docW;
@@ -731,7 +742,10 @@ function dmCreateStrokeVectorAI(payloadJSON) {
         preset.colorMode = DocumentColorSpace.RGB;
         preset.title = data.title || "Editable_Stroke_Icons";
 
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+        if (!data.icons || !data.icons.length) return "ERROR:No editable stroke paths to create.";
+        doc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
+        app.coordinateSystem = CoordinateSystem.DOCUMENTCOORDINATESYSTEM;
+        var artboard = doc.artboards[0].artboardRect;
         var lyr = doc.layers[0];
         lyr.name = "Editable Stroke Icons";
 
@@ -751,20 +765,21 @@ function dmCreateStrokeVectorAI(payloadJSON) {
                 pItem.filled = false;
                 pItem.stroked = true;
                 pItem.strokeColor = strokeCol;
-                pItem.strokeWidth = sw;
+                pItem.strokeWidth = bp.strokeWidth || sw;
                 pItem.strokeCap = StrokeCap.ROUNDENDCAP;
                 pItem.strokeJoin = StrokeJoin.ROUNDENDJOIN;
-                pItem.closed = !!bp.closed;
+
 
                 for (k = 0; k < bp.anchors.length; k++) {
                     an = bp.anchors[k];
                     pp = pItem.pathPoints.add();
                     // Convert top-left pixel Y to Illustrator bottom-left Y
-                    pp.anchor = [an.p[0], docH - an.p[1]];
-                    pp.leftDirection = [an.l[0], docH - an.l[1]];
-                    pp.rightDirection = [an.r[0], docH - an.r[1]];
+                    pp.anchor = [artboard[0] + an.p[0], artboard[1] - an.p[1]];
+                    pp.leftDirection = [artboard[0] + an.l[0], artboard[1] - an.l[1]];
+                    pp.rightDirection = [artboard[0] + an.r[0], artboard[1] - an.r[1]];
                     pp.pointType = an.corner ? PointType.CORNER : PointType.SMOOTH;
                 }
+                pItem.closed = !!bp.closed;
             }
         }
 
@@ -781,10 +796,14 @@ function dmCreateStrokeVectorAI(payloadJSON) {
             return "OK:" + aiFile.fsName + " (" + icons.length + " icons)";
         }
 
+        app.redraw();
         try { app.executeMenuCommand("fitinwindow"); } catch (e) {}
         return "OK:Created " + icons.length + " editable stroke icon(s) in Illustrator.";
     } catch (err) {
+        if (doc) { try { doc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeError) {} }
         return "ERROR:" + err.message + " (line " + err.line + ")";
+    } finally {
+        app.coordinateSystem = previousCoordinates;
     }
 }
 
@@ -913,7 +932,7 @@ function dmNativeLineArtTraceAI(payloadJSON) {
         preset.colorMode = DocumentColorSpace.RGB;
         preset.title = data.title || "Editable_Stroke_Icons";
 
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+        var doc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
         var lyr = doc.layers[0];
         lyr.name = "Editable Stroke Icons";
 
@@ -1085,7 +1104,7 @@ function dmExactOutlineTraceAI(payloadJSON) {
         preset.colorMode = DocumentColorSpace.RGB;
         preset.title = data.title || "Exact_Outline_Icons";
 
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+        var doc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
         var lyr = doc.layers[0];
         lyr.name = "Exact Vector Icons";
 
@@ -1122,8 +1141,12 @@ function dmExactOutlineTraceAI(payloadJSON) {
             if (!data.keepOpen) doc.close(SaveOptions.DONOTSAVECHANGES);
             return "OK:Exact Outline saved -> " + aiFile.name;
         }
+        if (data.saveSvgPath) {
+            if (!data.keepOpen) doc.close(SaveOptions.DONOTSAVECHANGES);
+            return "OK:Filled outline SVG saved.";
+        }
         try { app.executeMenuCommand("fitinwindow"); } catch (e) {}
-        return "OK:Exact 99.9% Fidelity Outline Vectors created in Illustrator.";
+        return "OK:Filled outline vectors created in Illustrator.";
     } catch (err) {
         return "ERROR:" + err.message + " (line " + err.line + ")";
     }
@@ -1268,9 +1291,13 @@ function dmVectorToCenterlineStroke(payloadJSON) {
                 var wOut = Math.abs(bOut[2] - bOut[0]), hOut = Math.abs(bOut[1] - bOut[3]);
                 var wIn = Math.abs(bIn[2] - bIn[0]), hIn = Math.abs(bIn[1] - bIn[3]);
 
-                // Exact stroke thickness directly from the clean vector geometry!
+                if (!outer.closed || !inner.closed || !outer.filled ||
+                    bIn[0] <= bOut[0] || bIn[1] >= bOut[1] ||
+                    bIn[2] >= bOut[2] || bIn[3] <= bOut[3]) return;
+
+                // Estimate thickness from the nested boundaries.
                 var estT = Math.max(0.75, ((wOut - wIn) + (hOut - hIn)) / 4);
-                var useSW = customSW > 0 ? customSW : Math.min(finalSW * 1.25, Math.round(estT * 10) / 10);
+                var useSW = customSW > 0 ? customSW : Math.round(estT * 10) / 10;
 
                 // Duplicate clean outer Bezier path outside compound, inset proportionally by -t/2!
                 var parentContainer = it.parent;
@@ -1333,7 +1360,8 @@ function dmVectorToCenterlineStroke(payloadJSON) {
         for (var i = 0; i < sel.length; i++) items.push(sel[i]);
         for (var j = 0; j < items.length; j++) processItem(items[j]);
 
-        return "OK:Converted " + converted + " clean vector shape(s) directly into Single-Line Editable Strokes!";
+        if (!converted) return "ERROR:No supported filled rings, bars, or dots found in the selection.";
+        return "OK:Converted " + converted + " filled shape(s) into editable strokes.";
     } catch (err) {
         return "ERROR:" + err.message + " (line " + err.line + ")";
     }
@@ -1359,7 +1387,7 @@ function dmOneClickImageToVectorToStroke(payloadJSON) {
         preset.colorMode = DocumentColorSpace.RGB;
         preset.title = data.title || "Editable_Stroke_Icons";
 
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+        var doc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
         var lyr = doc.layers[0];
         lyr.name = "Editable Stroke Icons";
 
@@ -1717,26 +1745,25 @@ function dmPenToolRebuildSelection(payloadJSON) {
  * Used by Iconify 1-Click Pen-Tool Icon Finder & Gemini Pen-Tool Redrawer
  * ============================================================================ */
 function dmInsertStrokeSVGToActiveDoc(payloadJSON) {
+    var svgFile = null, srcDoc = null, targetDoc = null, grp = null;
+    var tempCreated = false, createdTarget = false;
     try {
         var data = dmParseJSON(payloadJSON);
-        var svgFile = null;
-        var tempCreated = false;
 
         if (data.svgContent && data.svgContent.length > 10) {
             var tmpPath = Folder.temp.fsName + "/d360_pentool_" + (new Date().getTime()) + ".svg";
             svgFile = new File(tmpPath);
             svgFile.encoding = "UTF-8";
-            svgFile.open("w");
+            if (!svgFile.open("w")) return "ERROR:Could not write temporary SVG.";
+            tempCreated = true;
             svgFile.write(data.svgContent);
             svgFile.close();
-            tempCreated = true;
         } else if (data.svgPath) {
             svgFile = new File(data.svgPath);
         }
 
         if (!svgFile || !svgFile.exists) return "ERROR:SVG file could not be created or found.";
 
-        var targetDoc;
         if (app.documents.length > 0 && !data.newDoc) {
             targetDoc = app.activeDocument;
         } else {
@@ -1746,20 +1773,33 @@ function dmInsertStrokeSVGToActiveDoc(payloadJSON) {
             preset.units = RulerUnits.Pixels;
             preset.colorMode = DocumentColorSpace.RGB;
             preset.title = data.title || "PenTool_Stroke_Icons";
-            targetDoc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+            targetDoc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
+            createdTarget = true;
         }
 
-        var srcDoc = app.open(svgFile);
-        var grp = targetDoc.activeLayer.groupItems.add();
+        srcDoc = app.open(svgFile);
+        var targetLayer = targetDoc.activeLayer;
+        grp = targetLayer.groupItems.add();
         grp.name = data.name || "PenTool_Icon";
 
         for (var i = srcDoc.pageItems.length - 1; i >= 0; i--) {
-            try { srcDoc.pageItems[i].duplicate(grp, ElementPlacement.PLACEATBEGINNING); } catch (e) {}
+            var item = srcDoc.pageItems[i];
+            if (item.parent.typename === "Layer") {
+                // Illustrator accepts a layer for cross-document duplication.
+                var copy = item.duplicate(targetLayer, ElementPlacement.PLACEATBEGINNING);
+                try {
+                    copy.move(grp, ElementPlacement.PLACEATBEGINNING);
+                } catch (moveError) {
+                    copy.remove();
+                    throw moveError;
+                }
+            }
         }
         srcDoc.close(SaveOptions.DONOTSAVECHANGES);
-        if (tempCreated) { try { svgFile.remove(); } catch (e) {} }
-
+        srcDoc = null;
         try { targetDoc.activate(); } catch (e) {}
+        app.redraw();
+        if (grp.pageItems.length === 0) throw new Error("No vector paths in SVG.");
 
         if (data.targetSize && data.targetSize > 0 && grp.width > 0 && grp.height > 0) {
             var maxD = Math.max(grp.width, grp.height);
@@ -1777,7 +1817,8 @@ function dmInsertStrokeSVGToActiveDoc(payloadJSON) {
         var sw = (data.strokeWidth && data.strokeWidth > 0) ? data.strokeWidth : 2;
         var allP = [];
         dmCollectAllPaths(grp, allP);
-        for (var p = 0; p < allP.length; p++) {
+        if (!allP.length) throw new Error("No editable paths in SVG.");
+        for (var p = 0; !data.preserveAppearance && p < allP.length; p++) {
             try {
                 allP[p].filled = false;
                 allP[p].stroked = true;
@@ -1800,7 +1841,12 @@ function dmInsertStrokeSVGToActiveDoc(payloadJSON) {
         try { app.executeMenuCommand("fitinwindow"); } catch (e) {}
         return "OK:Inserted pure Pen-Tool stroke icon (" + allP.length + " clean paths, " + sw + "pt)!";
     } catch (err) {
+        if (srcDoc) { try { srcDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeError) {} }
+        if (createdTarget) { try { targetDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeError) {} }
+        else if (grp) { try { grp.remove(); } catch (removeError) {} }
         return "ERROR:" + err.message + " (line " + err.line + ")";
+    } finally {
+        if (tempCreated) { try { svgFile.remove(); } catch (removeError) {} }
     }
 }
 
@@ -1820,7 +1866,7 @@ function dmGenerateTShirtPatternAI(payloadJSON) {
         preset.colorMode = DocumentColorSpace.RGB;
         preset.title = "TShirt_Dieline_" + (data.id || "oversized") + "_" + (data.sizeCode || "XL");
 
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, preset);
+        var doc = dmNewPresetDocument(preset, DocumentColorSpace.RGB);
         var ab = doc.artboards[0];
         ab.artboardRect = [0, H, W, 0];
 
@@ -2033,7 +2079,7 @@ function dmGenerateBottleDielineAI(payloadJSON) {
         preset.colorMode = DocumentColorSpace.CMYK;
         preset.title = "Bottle_Wrap_Dieline_" + (data.id || "owala") + "_" + (data.volCode || "710ml");
 
-        var doc = app.documents.addDocument(DocumentColorSpace.CMYK, preset);
+        var doc = dmNewPresetDocument(preset, DocumentColorSpace.CMYK);
         doc.artboards[0].artboardRect = [0, hPt, wPt, 0];
 
         var bodyCol = dmHexToRGBColor(data.bodyColor || "#16181d");
@@ -2122,7 +2168,7 @@ function dmInsertVectorQRCode(payloadJSON) {
             preset.units = RulerUnits.Millimeters;
             preset.colorMode = DocumentColorSpace.CMYK;
             preset.title = "Vector_QR_Code";
-            doc = app.documents.addDocument(DocumentColorSpace.CMYK, preset);
+            doc = dmNewPresetDocument(preset, DocumentColorSpace.CMYK);
         }
 
         var MM_TO_PT = 2.83464567;
@@ -2215,7 +2261,7 @@ function dmCreateDesignArtboardAI(payloadJSON) {
         preset.colorMode = isCMYK ? DocumentColorSpace.CMYK : DocumentColorSpace.RGB;
         preset.title = (data.name || "Design360n_Artboard").replace(/[^A-Za-z0-9_ -]/g, "").slice(0, 48);
 
-        var doc = app.documents.addDocument(preset.colorMode, preset);
+        var doc = dmNewPresetDocument(preset, preset.colorMode);
         doc.artboards[0].artboardRect = [0, hPt, wPt, 0];
 
         var artLayer = doc.layers[0];
@@ -2446,7 +2492,7 @@ function dmGenerateCalendarAI(payloadJSON) {
             preset.units = RulerUnits.Millimeters;
             preset.colorMode = DocumentColorSpace.CMYK;
             preset.title = "Calendar_" + (plan.year || 2026) + "_" + (plan.layoutMode || "classic");
-            doc = app.documents.addDocument(DocumentColorSpace.CMYK, preset);
+            doc = dmNewPresetDocument(preset, DocumentColorSpace.CMYK);
             doc.artboards[0].artboardRect = [0, hPt, wPt, 0];
         }
 
@@ -2891,7 +2937,7 @@ function dmGenerateSeal(payloadJSON) {
             preset.units = RulerUnits.Millimeters;
             preset.colorMode = DocumentColorSpace.CMYK;
             preset.title = "Seal_Maker";
-            doc = app.documents.addDocument(DocumentColorSpace.CMYK, preset);
+            doc = dmNewPresetDocument(preset, DocumentColorSpace.CMYK);
         }
 
         var ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
@@ -3021,7 +3067,7 @@ function dmGenerateBentoGrid(payloadJSON) {
             dp.units = isCMYK ? RulerUnits.Millimeters : RulerUnits.Pixels;
             dp.colorMode = isCMYK ? DocumentColorSpace.CMYK : DocumentColorSpace.RGB;
             dp.title = "Bento_Grid_" + cols + "x" + rows;
-            doc = app.documents.addDocument(dp.colorMode, dp);
+            doc = dmNewPresetDocument(dp, dp.colorMode);
             doc.artboards[0].artboardRect = [0, hPt, wPt, 0];
         }
 
@@ -3249,7 +3295,7 @@ function dmExportSelectedLogo() {
         var dp = new DocumentPreset();
         dp.width = wPt; dp.height = hPt; dp.units = RulerUnits.Points; dp.colorMode = DocumentColorSpace.RGB;
         dp.title = "Design360n_Logo_Export";
-        var tmp = app.documents.addDocument(DocumentColorSpace.RGB, dp);
+        var tmp = dmNewPresetDocument(dp, DocumentColorSpace.RGB);
         try { tmp.artboards[0].artboardRect = [x0, y0, x1, y1]; } catch (eAb) {}
         var okDup = false, dupCount = 0;
         try {
@@ -3617,7 +3663,7 @@ function dmGenerateBrandKitAI(payloadJSON) {
             var dpB = new DocumentPreset();
             dpB.width = W; dpB.height = H; dpB.units = RulerUnits.Pixels; dpB.colorMode = DocumentColorSpace.RGB;
             dpB.title = (p.brandName || "Brand") + "_Brand_Sheet_" + tpl;
-            var docB = app.documents.addDocument(DocumentColorSpace.RGB, dpB);
+            var docB = dmNewPresetDocument(dpB, DocumentColorSpace.RGB);
             docB.artboards[0].artboardRect = [0, H, W, 0];
             docB.artboards[0].name = "Brand_Presentation_Sheet";
 
@@ -3957,7 +4003,7 @@ function dmGenerateBrandKitAI(payloadJSON) {
         dp.units = RulerUnits.Pixels;
         dp.colorMode = DocumentColorSpace.RGB;
         dp.title = (p.brandName || "Brand") + "_Complete_Brand_Book";
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, dp);
+        var doc = dmNewPresetDocument(dp, DocumentColorSpace.RGB);
 
         var seedLyr = doc.layers[0];
         seedLyr.name = "Brand_Identity_Book";
@@ -4615,7 +4661,7 @@ function dmGenerateBrandKitVectorAI(payloadJSON) {
             var dpB = new DocumentPreset();
             dpB.width = W; dpB.height = H; dpB.units = RulerUnits.Pixels; dpB.colorMode = DocumentColorSpace.RGB;
             dpB.title = (p.brandName || "Brand") + "_Brand_Sheet_" + tpl;
-            var docB = app.documents.addDocument(DocumentColorSpace.RGB, dpB);
+            var docB = dmNewPresetDocument(dpB, DocumentColorSpace.RGB);
             docB.artboards[0].artboardRect = [0, H, W, 0];
             docB.artboards[0].name = "Brand_Presentation_Sheet";
 
@@ -4933,7 +4979,7 @@ function dmGenerateBrandKitVectorAI(payloadJSON) {
         dp.units = RulerUnits.Pixels;
         dp.colorMode = DocumentColorSpace.RGB;
         dp.title = (p.brandName || "Brand") + "_Complete_Brand_Book";
-        var doc = app.documents.addDocument(DocumentColorSpace.RGB, dp);
+        var doc = dmNewPresetDocument(dp, DocumentColorSpace.RGB);
 
         var seedLyr = doc.layers[0];
         seedLyr.name = "Brand_Identity_Book";
