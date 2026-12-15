@@ -775,7 +775,8 @@
         });
       });
     });
-    var icons = clusterIcons(bezierPaths, options.mergeGap !== undefined ? options.mergeGap : 14);
+    var automaticGap = Math.max(14, autoStroke * 1.6);
+    var icons = clusterIcons(bezierPaths, options.mergeGap > 0 ? options.mergeGap : automaticGap);
     var strokeWidth = (options.strokeWidth && options.strokeWidth > 0) ? options.strokeWidth : autoStroke;
 
     return {

@@ -193,7 +193,7 @@
       threshold: parseInt(els.threshold.value, 10) || 165,
       smoothness: parseFloat(els.smooth.value) || 1.5,
       strokeWidth: parseFloat(els.weight.value) || 0,
-      mergeGap: parseInt(els.mergeGap.value, 10) || 14,
+      mergeGap: Math.max(0, parseInt(els.mergeGap.value, 10) || 0),
       strokeColor: els.color.value || "#000000",
       invert: els.invert.checked
     };
@@ -404,25 +404,27 @@
     return new Promise(function (resolve, reject) {
       var img = new Image();
       img.onload = function () {
-        var maxDim = Math.max(img.width, img.height);
-        var scale = maxDim < 96 ? 2 : Math.min(1, 1600 / maxDim);
-        var w = Math.max(1, Math.round(img.width * scale));
-        var h = Math.max(1, Math.round(img.height * scale));
-        var cv = document.createElement("canvas");
-        cv.width = w; cv.height = h;
-        var ctx = cv.getContext("2d");
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve({
-          imgData: ctx.getImageData(0, 0, w, h),
-          dataUrl: cv.toDataURL("image/png"),
-          canvas: cv,
-          width: w,
-          height: h,
-          sourceWidth: img.width,
-          sourceHeight: img.height
-        });
+        try {
+          var maxDim = Math.max(img.width, img.height);
+          var scale = maxDim < 96 ? 2 : Math.min(1, 1600 / maxDim);
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+          var cv = document.createElement("canvas");
+          cv.width = w; cv.height = h;
+          var ctx = cv.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve({
+            imgData: ctx.getImageData(0, 0, w, h),
+            dataUrl: cv.toDataURL("image/png"),
+            canvas: cv,
+            width: w,
+            height: h,
+            sourceWidth: img.width,
+            sourceHeight: img.height
+          });
+        } catch (err) { reject(new Error("Could not prepare image: " + err.message)); }
       };
       img.onerror = function () { reject(new Error("Could not decode image.")); };
       img.src = src;
@@ -787,6 +789,11 @@
   // ==========================================================================
   // 5. SOURCE FOLDER & SINGLE IMAGE LOADERS
   // ==========================================================================
+  function loadImagePath(path) {
+    var name = path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+    loadPreview(cepFileToDataURL(path), name, path);
+  }
+
   els.btnSelectFolder.addEventListener("click", function () {
     if (isRunning) return;
     if (csInterface.isInCEP() && window.cep && window.cep.fs && typeof window.cep.fs.showOpenDialogEx === "function") {
@@ -800,9 +807,7 @@
       log("Found " + cepFileList.length + " raster image(s).");
 
       if (cepFileList.length > 0) {
-        var first = cepFileList[0];
-        var base = first.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-        loadPreview(cepFileToDataURL(first), base, first);
+        loadImagePath(cepFileList[0]);
       }
     } else {
       els.browserFolderInput.click();
@@ -828,14 +833,20 @@
     btnSingleTest.addEventListener("click", function () {
       if (isRunning) return;
       if (csInterface.isInCEP() && window.cep && window.cep.fs && typeof window.cep.fs.showOpenDialogEx === "function") {
-        var res = window.cep.fs.showOpenDialogEx(false, false, "Select Raster Icon Image (PNG/JPG)", sourceFolderPath || "", ["png", "jpg", "jpeg", "webp", "bmp"]);
-        if (!res || res.err !== 0 || !res.data || !res.data.length) return;
-        var absP = res.data[0];
-        loadPreview(cepFileToDataURL(absP), base, absP);
-      } else {
-        els.singleImgInput.value = "";
-        els.singleImgInput.click();
+        try {
+          var res = window.cep.fs.showOpenDialogEx(false, false, "Select Raster Icon Image", sourceFolderPath || "",
+            ["png", "jpg", "jpeg", "webp", "bmp"], "Raster images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)");
+          if (res && res.err === 0) {
+            if (res.data && res.data.length) loadImagePath(res.data[0]);
+            return;
+          }
+          log("Illustrator file chooser unavailable. Opening the panel file picker.");
+        } catch (err) {
+          log("Illustrator file chooser failed: " + err.message);
+        }
       }
+      els.singleImgInput.value = "";
+      els.singleImgInput.click();
     });
   }
 

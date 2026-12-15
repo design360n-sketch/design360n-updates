@@ -8,7 +8,7 @@
  * v17.7.48: if fetch() is blocked in CEP, retry over Node https; a failed
  * check now shows in the header status instead of staying silent. */
 (function () {
-  var PANEL_VERSION = "17.7.48";
+  var PANEL_VERSION = "17.7.49";
   var UPDATE_MANIFEST_URL = "https://design360n-updates.design360n.workers.dev/version-workstation.json";
   var pendingUpdate = null;
   var $ = function (id) { return document.getElementById(id); };
