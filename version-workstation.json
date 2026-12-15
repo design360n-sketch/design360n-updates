@@ -1,6 +1,6 @@
 {
-  "baseUrl": "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/workstation/",
-  "downloadUrl": "https://github.com/design360n-sketch/design360n-updates/releases/latest",
+  "baseUrl": "https://design360n-updates.design360n.workers.dev/workstation/",
+  "downloadUrl": "https://design360n-updates.design360n.workers.dev/Design360n_Workstation_v17.7.47_Installer.zip",
   "files": [
     ".debug",
     "client/index.html",

@@ -1,4 +1,4 @@
-/* Design360n Workstation v17.7.1 — AUTO-UPDATE from GitHub.
+/* Design360n Workstation — AUTO-UPDATE from Cloudflare (design360n-updates Worker + KV).
  * Same mechanism as the Photoshop panel (js/main.js v2.75): when a newer
  * version is published in version-workstation.json, a banner appears and
  * "Update Now" downloads the listed files from the GitHub updates repo
@@ -7,7 +7,7 @@
  * Checks on load, then every 5 minutes. Silent when offline. */
 (function () {
   var PANEL_VERSION = "17.7.47";
-  var UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/design360n-sketch/design360n-updates/main/version-workstation.json";
+  var UPDATE_MANIFEST_URL = "https://design360n-updates.design360n.workers.dev/version-workstation.json";
   var pendingUpdate = null;
   var $ = function (id) { return document.getElementById(id); };
   function cmpVer(a, b) {
@@ -55,7 +55,7 @@
   function restoreHostStatus() { setTimeout(function () { setHostStatus(hostStatusDefault); }, 4000); }
   function checkForUpdates(manual) {
     if (!UPDATE_MANIFEST_URL) return;
-    // Cache-buster: GitHub raw caches ~5 min — a fresh timestamp makes every check see a just-published version at once.
+    // Cache-buster: a fresh timestamp makes every check see a just-published version at once.
     var url = UPDATE_MANIFEST_URL + (UPDATE_MANIFEST_URL.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
     if (manual) setHostStatus("Checking for updates\u2026");
     fetch(url, { cache: "no-store" })
